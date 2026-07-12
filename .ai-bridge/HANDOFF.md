@@ -1,8 +1,8 @@
 # Handoff
 
 - Updated: 2026-07-12
-- State: local public baseline verified; GitHub CLI authentication and publication pending
-- Immediate owner action: complete the visible GitHub CLI web login if it is still open
+- State: public baseline published and CI verified
+- Immediate next action: choose the first product improvement and implement it on a feature branch
 
 ## What has been decided
 
@@ -32,3 +32,6 @@ Live crawler checks depend on third-party sites and can be slow or rate-limited.
 - Offline workflow: pass
 - Streamlit smoke: HTTP 200
 - Public repository gate: pass
+- Public repository: https://github.com/RicardoMFu/music-podcast-generator
+- Remote main: 0e66ac4aad9d928f1fe6d8fb7bb5a91dbf0d5da9
+- GitHub Actions CI: success (run 29181604991)

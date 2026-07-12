@@ -2,7 +2,7 @@
 
 - Date: 2026-07-12
 - Device: muelsyse
-- Branch: main planned
+- Branch: main
 - Goal: initialize the existing music podcast project for public GitHub collaboration and multi-device Codexmaxxing handoff
 
 ## Context Read
@@ -42,14 +42,18 @@
 - Streamlit headless smoke: HTTP 200 on localhost:7860.
 - Public-repository safety gate: pass.
 - Git LFS: installed.
-- GitHub CLI: installed but initially unauthenticated.
+- GitHub CLI: authenticated as RicardoMFu.
+- Initial commit: 0e66ac4aad9d928f1fe6d8fb7bb5a91dbf0d5da9.
+- Public remote: https://github.com/RicardoMFu/music-podcast-generator.
+- Local and remote main matched after push.
+- Remote public-repository gate: pass.
+- GitHub Actions CI run 29181604991: success.
 
 ## Risks
 
-- GitHub publication must not proceed until gh auth status and gh api user confirm the intended account.
-- The Windows dependency install and offline suite must produce a fresh result.
+- Live crawler checks can still fail because of third-party availability or rate limits; they remain separate from the offline CI baseline.
 - Public samples require explicit rights and privacy review.
 
 ## Next Action
 
-- Build .venv, run tests, stage the reviewed payload, pass safety gates, then create and verify the public remote.
+- Continue product work from a feature branch and merge through a CI-verified pull request.

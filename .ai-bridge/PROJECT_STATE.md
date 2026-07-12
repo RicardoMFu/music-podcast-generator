@@ -1,12 +1,12 @@
 # Project State
 
 - Updated: 2026-07-12
-- Lifecycle: PREPARED
+- Lifecycle: PUBLISHED
 - Project: Music Podcast Generator
 - Working model: public first-party code repository plus private/external data and media
-- Planned default branch: main
-- Planned repository name: music-podcast-generator
-- Remote: pending verified GitHub CLI authentication
+- Default branch: main
+- Repository: RicardoMFu/music-podcast-generator
+- Remote: https://github.com/RicardoMFu/music-podcast-generator
 
 ## Current facts
 
@@ -17,6 +17,7 @@
 - No raw audio or video assets were found in the source tree.
 - The local D4Vinci/Scrapling checkout is an upstream reference, not an application runtime dependency or part of this repository.
 - The previous raw codex.md work log has been distilled into the project handoff files and remains ignored.
+- The reviewed public baseline is published from the Windows checkout; local/private layers remain outside Git.
 
 ## Storage map
 
@@ -37,16 +38,19 @@
 - scripts/verify_podcast_workflow.py passed in offline mode.
 - A headless Streamlit smoke test returned HTTP 200 from localhost:7860.
 - scripts/windows/check_public_repo.ps1 -RunTests passed all path, secret, size, Git LFS, unit-test, and offline-workflow gates.
-- GitHub CLI 2.96.0 is installed at C:/Program Files/GitHub CLI/gh.exe but was not authenticated at inventory time.
+- GitHub CLI 2.96.0 is authenticated as RicardoMFu with repo and workflow scopes.
+- Initial public commit 0e66ac4aad9d928f1fe6d8fb7bb5a91dbf0d5da9 was pushed to origin/main and matched the remote branch exactly.
+- GitHub confirmed the repository is PUBLIC and main is the default branch.
+- GitHub Actions CI run 29181604991 completed successfully.
 
 ## Historical evidence, not current verification
 
 The ignored codex.md records a prior macOS run with 84 unit tests passing and successful workflow verification. Treat that as routing context only until the Windows .venv reproduces it.
 
-## Next gates
+## Collaboration workflow
 
-1. Verify gh auth status and the authenticated login.
-2. Configure repository-local commit identity from the verified GitHub account.
-3. Commit the reviewed baseline.
-4. Create or connect the public remote, push main, and verify the remote default branch.
-5. Update this file to PUBLISHED with the exact remote and commit.
+1. Start work from an up-to-date main branch.
+2. Use a short-lived feature branch for each change.
+3. Run the public-repository gate before pushing.
+4. Open a pull request and wait for CI before merging.
+5. Keep private data, credentials, generated drafts, and raw media outside Git.
