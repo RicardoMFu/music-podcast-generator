@@ -34,7 +34,7 @@
 - Git and Git LFS are installed.
 - Git was initialized on main with a reviewed public payload and no unexpected gitlinks.
 - Python 3.12.13 and all declared dependencies were installed into the ignored .venv.
-- All 86 unit tests passed in the rebuilt Windows environment.
+- All 125 unit tests pass in the rebuilt Windows environment after the mobile search and script-quality hardening round.
 - scripts/verify_podcast_workflow.py passed in offline mode.
 - A headless Streamlit smoke test returned HTTP 200 from localhost:7860.
 - scripts/windows/check_public_repo.ps1 -RunTests passed all path, secret, size, Git LFS, unit-test, and offline-workflow gates.
@@ -42,6 +42,17 @@
 - Initial public commit 0e66ac4aad9d928f1fe6d8fb7bb5a91dbf0d5da9 was pushed to origin/main and matched the remote branch exactly.
 - GitHub confirmed the repository is PUBLIC and main is the default branch.
 - GitHub Actions CI run 29181604991 completed successfully.
+
+## Current product slice: mobile search and evidence-bound scripts
+
+- Active branch: `fix/mobile-search-script-quality`.
+- Exact album queries normalize case, spacing, punctuation and common dash variants while preserving the artist/title boundary in search and cache identities.
+- Exact search always recalls up to 50 candidates, filters identity before detail work and returns at most the matching album; the former UI candidate-count control is hidden for exact identities.
+- Discogs scores are usable only when bound to one release ID and a matching official Discogs URL. Unbound or invalid values do not enter UI, scripts, ranking, completeness, readiness or text exports.
+- RYM automated access remains unavailable in this environment; the application records that state and retains a canonical manual-review URL without inventing a rating.
+- Script generation now allocates evidence by section, applies duplicate/style/density gates and learns only exact user-approved revisions in the ignored private taste store.
+- Mobile Chromium touch emulation verified track taps do not change values, vertical track swipes scroll the page without changing values, and thumb-origin horizontal drags do change values. A real iPhone/Safari retest remains an acceptance boundary.
+- Live complete-dossier audit for `the kills-midnightboom` passed at UI limits 5 and 36 with stable identity `thekills::midnightboom`, Discogs master 65346 / release 1308403 and 16 chart records.
 
 ## Historical evidence, not current verification
 

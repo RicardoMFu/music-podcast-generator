@@ -24,6 +24,10 @@ __pycache__/
 *.so
 *.dylib
 .pytest_cache/
+.playwright-cli/
+.playwright/
+output/playwright/
+el.value
 .ruff_cache/
 .mypy_cache/
 .coverage
@@ -54,6 +58,8 @@ media/projects/
 
 # Runtime output
 logs/
+!docs/logs/
+!docs/logs/*.md
 cache/
 .cache/
 tmp/

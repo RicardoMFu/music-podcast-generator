@@ -6,12 +6,39 @@ from src.scrapers.elite_scraper import ElitePodcastScriptGenerator
 from src.generator.podcast_ready import (
     podcast_brief_defects,
     podcast_missing_fields,
+    podcast_ready_report,
     prepare_album_for_podcast_generation,
 )
 from src.generator.script_builder import generate_topic_script, validate_script_against_album
 
 
 class EliteScriptGenerationTests(unittest.TestCase):
+    def test_unbound_discogs_score_does_not_satisfy_podcast_readiness(self):
+        album = AlbumMetadata(
+            title="Example",
+            artist="Artist",
+            scores={
+                "discogs": {"score": 4.45, "max": 5.0, "count": 159},
+                "pitchfork": {"score": 7.2, "max": 10.0},
+            },
+        )
+
+        self.assertIn("评分参考", podcast_missing_fields(album))
+        self.assertEqual(podcast_ready_report(album)["score_platforms"], ["pitchfork"])
+
+        invalid = AlbumMetadata(
+            title="Example",
+            artist="Artist",
+            scores={
+                "rym": {"score": "N/A", "max": 5},
+                "aoty": {"score": "unknown", "max": 100},
+            },
+        )
+        self.assertIn("评分参考", podcast_missing_fields(invalid))
+        brief = ElitePodcastScriptGenerator().generate_professional_album_brief(invalid)
+        self.assertNotIn("N/A", brief)
+        self.assertNotIn("unknown", brief)
+
     def test_script_generates_deep_thinking_without_placeholders(self):
         album = AlbumMetadata(
             title="Midnight Boom",
@@ -24,9 +51,9 @@ class EliteScriptGenerationTests(unittest.TestCase):
             duration="33:57",
             track_count=12,
             tracks=[
-                {"title": "U.R.A Fever", "duration": "2:16"},
-                {"title": "Cheap and Cheerful", "duration": "2:26"},
-                {"title": "Sour Cherry", "duration": "3:07"},
+                {"title": "U.R.A Fever", "duration": "2:16", "note": "鼓机先定下短促拍点。"},
+                {"title": "Cheap and Cheerful", "duration": "2:26", "note": "副歌用重复句收紧钩子。"},
+                {"title": "Sour Cherry", "duration": "3:07", "note": "人声停顿改变段落弹性。"},
                 {"title": "Black Balloon", "duration": "3:47"},
             ],
             scores={
@@ -62,7 +89,8 @@ class EliteScriptGenerationTests(unittest.TestCase):
         for fragment in blocked_fragments:
             self.assertNotIn(fragment, script)
 
-        self.assertIn("结构小巧思", script)
+        self.assertIn("声音组织", script)
+        self.assertIn("曲目推进", script)
         self.assertIn("Cheap and Cheerful", script)
         self.assertIn("午夜到凌晨六点", script)
         self.assertIn("The Kills 与 XXXChange", script)
@@ -105,7 +133,14 @@ class EliteScriptGenerationTests(unittest.TestCase):
             scores={
                 "aoty": {"score": 75, "max": 100, "count": 20, "kind": "Critic Score"},
                 "rym": {"score": 3.44, "max": 5.0, "count": 2344},
-                "discogs": {"score": 4.04, "max": 5.0, "count": 176},
+                "discogs": {
+                    "score": 4.04,
+                    "max": 5.0,
+                    "count": 176,
+                    "scope": "release",
+                    "release_id": 1308403,
+                    "source_url": "https://www.discogs.com/release/1308403",
+                },
                 "pitchfork": {"score": 6.8, "max": 10.0},
             },
             chart_positions=[
@@ -140,11 +175,11 @@ class EliteScriptGenerationTests(unittest.TestCase):
             "风格：独立摇滚 / Indie Rock，车库摇滚 / Garage Rock，舞曲朋克 / Dance-Punk",
             "语言：英语",
             "时长：约33分57秒",
-            "评分参考：AOTY：75 / 100（Critic Score，20篇评论）；RYM：3.44 / 5.0（2344条评分）；Discogs：4.04 / 5.0（176条评分）；Pitchfork：6.8 / 10",
+            "评分参考：AOTY：75 / 100（Critic Score，20篇评论）；RYM：3.44 / 5.0（2344条评分）；Discogs（发行版本 #1308403）：4.04 / 5.0（176条评分）；Pitchfork：6.8 / 10",
             "曲目：共12首",
             "成绩：Billboard 200 第133位；Heatseekers Albums 第1位；UK Albums Chart 第47位",
             "发行背景：标题取自乐队午夜到凌晨六点的创作高峰",
-            "制作人员 / 媒体评价：制作：The Kills、XXXChange；工程与混音：Tom Elmhirst、Jason Lader；Pitchfork认为",
+            "制作人员 / 媒体评价：制作：The Kills、XXXChange；工程：Tom Elmhirst、Jason Lader；Pitchfork指出",
             "核心单曲讲解：",
             "参考链接 1: https://pitchfork.com/reviews/albums/example/（Pitchfork）",
             "参考链接 2: https://www.allmusic.com/album/example（AllMusic）",
@@ -179,7 +214,14 @@ class EliteScriptGenerationTests(unittest.TestCase):
             track_count=4,
             scores={
                 "aoty": {"score": 74, "max": 100, "count": 21, "kind": "Critic Score"},
-                "discogs": {"score": 4.04, "max": 5.0, "count": 180},
+                "discogs": {
+                    "score": 4.04,
+                    "max": 5.0,
+                    "count": 180,
+                    "scope": "release",
+                    "release_id": 1308403,
+                    "source_url": "https://www.discogs.com/release/1308403",
+                },
             },
             source_evidence=[
                 {"field": "editorial", "source": "Stereogum", "note": "external-reference", "url": "https://www.stereogum.com/search/midnight-boom/", "location": "音乐杂志乐评"},
@@ -193,14 +235,14 @@ class EliteScriptGenerationTests(unittest.TestCase):
 
         self.assertIn("曲目：共4首，曲目包括U.R.A. Fever、Cheap and Cheerful、Tape Song、Getting Down。", brief)
         self.assertNotIn("Getting Down、U.R.A. Fever", brief)
-        self.assertIn("核心单曲讲解：U.R.A. Fever 是开场入口", brief)
-        self.assertNotIn("数据源未提供核心单曲信息", brief)
+        self.assertIn("核心单曲讲解：当前曲目表没有逐曲证据", brief)
+        self.assertNotIn("U.R.A. Fever 是开场入口", brief)
         self.assertIn("https://www.albumoftheyear.org/album/648-the-kills-midnight-boom.php", brief)
         self.assertIn("https://www.discogs.com/release/1308403", brief)
         self.assertNotIn("https://www.stereogum.com/search/midnight-boom/", brief)
         self.assertNotIn("https://open.spotify.com/search/midnight-boom", brief)
 
-    def test_midnight_boom_brief_has_specific_oral_focus_and_track_analysis(self):
+    def test_midnight_boom_brief_uses_only_sourced_comparison_and_no_case_template(self):
         album = AlbumMetadata(
             title="Midnight Boom",
             artist="The Kills",
@@ -218,7 +260,14 @@ class EliteScriptGenerationTests(unittest.TestCase):
             ],
             track_count=12,
             scores={
-                "discogs": {"score": 4.45, "max": 5.0, "count": 159},
+                "discogs": {
+                    "score": 4.45,
+                    "max": 5.0,
+                    "count": 159,
+                    "scope": "release",
+                    "release_id": 1308403,
+                    "source_url": "https://www.discogs.com/release/1308403",
+                },
                 "pitchfork": {"score": 6.8, "max": 10.0},
             },
             chart_positions=[{"chart": "US Billboard 200", "position": "133"}],
@@ -233,20 +282,13 @@ class EliteScriptGenerationTests(unittest.TestCase):
 
         brief = ElitePodcastScriptGenerator().generate_professional_album_brief(album)
 
-        self.assertIn("压缩后的车库摇滚", brief)
-        self.assertIn("鼓机", brief)
-        self.assertIn("人声", brief)
-        self.assertIn("The White Stripes", brief)
-        self.assertIn("Elephant", brief)
-        self.assertIn("Keep on Your Mean Side", brief)
-        self.assertIn("No Wow", brief)
-        self.assertIn("U.R.A. Fever 是开场入口", brief)
-        self.assertIn("Cheap And Cheerful 是第二个重点", brief)
-        self.assertNotIn("之间的重心转换", brief)
-        self.assertNotIn("把资料转成问题", brief)
-        self.assertNotIn("为什么在这个阶段成立", brief)
+        self.assertIn("Discogs（发行版本 #1308403）", brief)
+        self.assertIn("Pitchfork 把前两张专辑视作参照", brief)
+        self.assertIn("当前曲目表没有逐曲证据", brief)
+        for unsourced_fragment in ["The White Stripes", "Elephant", "压缩后的车库摇滚", "U.R.A. Fever 是开场入口"]:
+            self.assertNotIn(unsourced_fragment, brief)
 
-    def test_generic_style_mechanics_work_for_non_benchmark_album(self):
+    def test_generic_generator_does_not_infer_sound_from_genre_labels(self):
         album = AlbumMetadata(
             title="Imaginary Airports",
             artist="Test Artist",
@@ -277,11 +319,11 @@ class EliteScriptGenerationTests(unittest.TestCase):
 
         script = ElitePodcastScriptGenerator().generate_script_format(album)
 
-        self.assertIn("氛围音乐的重点不是旋律事件", script)
-        self.assertIn("声音设计", script)
-        self.assertIn("Long Room：开场入口", script)
-        self.assertIn("Low Signal：第二个重点", script)
-        self.assertIn("Return Path：段落变化", script)
+        self.assertNotIn("持续音拉长时间", script)
+        self.assertNotIn("鼓组划分速度", script)
+        self.assertNotIn("声音组织", script)
+        self.assertNotIn("不是", script)
+        self.assertNotIn("曲目推进", script)
         self.assertNotIn("Midnight Boom", script)
 
     def test_track_overview_does_not_list_more_titles_than_declared_count(self):
@@ -371,7 +413,8 @@ class EliteScriptGenerationTests(unittest.TestCase):
 
         self.assertNotIn("AOTY：已加入参考链接", brief)
         self.assertNotIn("RYM：已加入参考链接", brief)
-        self.assertIn("Discogs：4.45 / 5.0（159条评分）", brief)
+        self.assertIn("Discogs：版本未绑定，暂不采用", brief)
+        self.assertNotIn("4.45", brief)
         self.assertIn("Pitchfork：6.8 / 10", brief)
 
     def test_generation_stage_auto_completion_merges_missing_oral_fields(self):
@@ -393,7 +436,14 @@ class EliteScriptGenerationTests(unittest.TestCase):
             track_count=2,
             scores={
                 "aoty": {"score": 74, "max": 100, "count": 21},
-                "discogs": {"score": 4.04, "max": 5.0, "count": 180},
+                "discogs": {
+                    "score": 4.04,
+                    "max": 5.0,
+                    "count": 180,
+                    "scope": "release",
+                    "release_id": 1308403,
+                    "source_url": "https://www.discogs.com/release/1308403",
+                },
             },
             background="Verified background.",
         )
@@ -469,7 +519,8 @@ class EliteScriptGenerationTests(unittest.TestCase):
         self.assertIn("录制时间：2007", notes)
         self.assertIn("CD (Album, Stereo)", notes)
         self.assertIn("Billboard 200 第133位", notes)
-        self.assertIn("资料依据", script)
+        self.assertIn("制作分工", script)
+        self.assertNotIn("资料依据", script)
 
     def test_direct_oral_script_removes_advice_language_and_float_noise(self):
         album = AlbumMetadata(
@@ -482,9 +533,9 @@ class EliteScriptGenerationTests(unittest.TestCase):
             duration="33:57",
             track_count=12,
             tracks=[
-                {"title": "U.R.A. Fever"},
-                {"title": "Cheap And Cheerful"},
-                {"title": "Tape Song"},
+                {"title": "U.R.A. Fever", "note": "鼓机先定下短促拍点。"},
+                {"title": "Cheap And Cheerful", "note": "副歌收紧重复句。"},
+                {"title": "Tape Song", "note": "段落增减乐器。"},
             ],
             scores={
                 "discogs": {"score": 4.04, "max": 5.0, "count": 180},
@@ -519,12 +570,12 @@ class EliteScriptGenerationTests(unittest.TestCase):
         ]:
             self.assertNotIn(fragment, script)
 
-        self.assertIn("# 🎙️ 播客口播终稿", script)
-        self.assertIn("这张专辑的小巧思在于", script)
-        self.assertIn("工程与混音线索落在 Tom Elmhirst、Jason Lader 与 Jessica Ruffins 身上", script)
-        self.assertIn("U.R.A. Fever：开场入口", script)
-        self.assertIn("Cheap And Cheerful：第二个重点", script)
-        self.assertIn("Tape Song：段落变化", script)
+        self.assertIn("# 播客口播终稿", script)
+        self.assertNotIn("声音组织", script)
+        self.assertIn("Tom Elmhirst、Jason Lader处理录音工程", script)
+        self.assertIn("先听《U.R.A. Fever》", script)
+        self.assertIn("先听《Cheap And Cheerful》", script)
+        self.assertIn("先听《Tape Song》", script)
         self.assertNotIn("Metacritic", script)
         self.assertIn("AOTY：74 / 100", script)
         self.assertIn("Pitchfork：6.8 / 10", script)
@@ -535,8 +586,8 @@ class EliteScriptGenerationTests(unittest.TestCase):
             artist="The Kills",
             genres=["独立摇滚", "Dance-Punk"],
             tracks=[
-                {"title": "U.R.A Fever"},
-                {"title": "Cheap and Cheerful"},
+                {"title": "U.R.A Fever", "note": "鼓机把拍点推到前景。"},
+                {"title": "Cheap and Cheerful", "note": "副歌让重复句更紧。"},
             ],
             background="标题取自乐队午夜到凌晨六点的创作高峰。",
             personnel={"production": ["The Kills", "XXXChange"]},
@@ -550,12 +601,13 @@ class EliteScriptGenerationTests(unittest.TestCase):
             selected_album=album,
         )
 
-        self.assertIn("结构小巧思", script)
+        self.assertNotIn("声音组织", script)
+        self.assertIn("曲目推进", script)
         self.assertIn("Cheap and Cheerful", script)
         self.assertIn("午夜到凌晨六点", script)
-        self.assertIn("主播长期品味约束", script)
-        self.assertIn("专业严谨", script)
-        self.assertIn("技术细节", script)
+        self.assertNotIn("主播长期品味约束", script)
+        self.assertNotIn("专业严谨", script)
+        self.assertNotIn("技术细节", script)
         self.assertNotIn("[在此处", script)
         self.assertNotIn("待补充", script)
 
@@ -582,13 +634,11 @@ class EliteScriptGenerationTests(unittest.TestCase):
             selected_album=album,
         )
 
-        self.assertIn("主播长期品味约束", script)
-        self.assertIn("犀利直接", script)
-        self.assertIn("空间感, 人声切片, 鼓组残影", script)
-        self.assertIn("UK Garage, Ambient", script)
-        self.assertIn("结构控", script)
-        self.assertIn("主播补充指令", script)
-        self.assertIn("本期只讲空间感和人声切片。", script)
+        self.assertNotIn("主播长期品味约束", script)
+        self.assertNotIn("主播补充指令", script)
+        self.assertIn("这次先听空间感和人声切片", script)
+        self.assertNotIn("UK Garage, Ambient", script)
+        self.assertNotIn("结构控", script)
 
     def test_selected_album_script_declares_source_boundary_and_avoids_unknown_tokens(self):
         album = AlbumMetadata(
@@ -609,10 +659,11 @@ class EliteScriptGenerationTests(unittest.TestCase):
         )
         report = validate_script_against_album(script, album)
 
-        self.assertIn("资料依据", script)
-        self.assertIn("信息源边界", script)
-        self.assertIn("数据源未提供", script)
-        self.assertEqual(report["status"], "pass")
+        self.assertNotIn("资料依据", script)
+        self.assertNotIn("信息源边界", script)
+        self.assertNotIn("只按已有资料写", script)
+        self.assertEqual(report["status"], "review")
+        self.assertIn("charts_unverified", report["review_warnings"])
         self.assertEqual(report["placeholder_count"], 0)
         for fragment in ["Unknown", "待查", "[focus on", "[在此处"]:
             self.assertNotIn(fragment, script)

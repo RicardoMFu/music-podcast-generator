@@ -24,6 +24,23 @@ class SecurityGuardTests(unittest.TestCase):
             self.assertTrue(path.exists())
             self.assertIn(output_dir.resolve(), path.resolve().parents)
 
+    def test_unbound_discogs_score_is_not_leaked_by_text_exports(self):
+        album = AlbumMetadata(
+            title="Example",
+            artist="Artist",
+            scores={"discogs": {"score": 4.45, "max": 5.0, "count": 159}},
+        )
+
+        self.assertNotIn("4.45", album.to_podcast_format())
+        self.assertIn("版本未绑定，暂不采用", album.to_podcast_format())
+        with tempfile.TemporaryDirectory() as tmp:
+            exporter = DataExporter(output_dir=tmp)
+            path = exporter.export_markdown(album, "example")
+            exported = path.read_text(encoding="utf-8")
+
+        self.assertNotIn("4.45", exported)
+        self.assertIn("版本未绑定，暂不采用", exported)
+
     def test_base_scraper_rejects_private_network_url_before_fetch(self):
         class DummyScraper(BaseAdvancedScraper):
             base_url = "https://example.com"

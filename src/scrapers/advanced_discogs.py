@@ -84,15 +84,12 @@ class DiscogsAdvancedScraper(BaseAdvancedScraper):
             async with httpx.AsyncClient(timeout=30.0) as client:
                 data = await self._api_get_json(client, master_url)
 
-                master_albums = []
-                for item in data.get("results", [])[:min(limit, 8)]:
-                    try:
-                        album = await self._album_from_master_search_result(client, item)
-                    except Exception as exc:
-                        logger.warning(f"[Discogs API] master候选转换失败，回退release搜索: {exc}")
-                        album = None
-                    if album:
-                        master_albums.append(album)
+                master_albums = await self._master_search_candidates(
+                    client,
+                    data.get("results", []),
+                    query=query,
+                    limit=limit,
+                )
 
                 if master_albums:
                     logger.info(f"[Discogs API] 搜索到 {len(master_albums)} 个 master 结果")
@@ -134,6 +131,67 @@ class DiscogsAdvancedScraper(BaseAdvancedScraper):
         except Exception as e:
             logger.error(f"[Discogs API] 搜索失败: {e}")
             return []
+
+    def _compact_identity(self, value: str) -> str:
+        return "".join(char for char in (value or "").casefold() if char.isalnum())
+
+    def _album_from_master_search_summary(self, item: dict) -> Optional[AlbumMetadata]:
+        """Build a cheap master candidate before the service selects one target."""
+        title_full = str(item.get("title") or "").strip()
+        if not title_full:
+            return None
+        parts = title_full.split(" - ", 1) if " - " in title_full else ["Unknown", title_full]
+        master_id = item.get("master_id") or item.get("id")
+        album = AlbumMetadata(
+            title=parts[-1].strip(),
+            artist=parts[0].strip() or "Unknown",
+            url=f"{self.base_url}/master/{master_id}" if master_id else self._absolute_discogs_url(item.get("uri", "")),
+            source="discogs",
+            scraped_at=__import__('datetime').datetime.now().isoformat(),
+        )
+        if item.get("year"):
+            album.release_date = str(item["year"])
+        if item.get("genre"):
+            album.genres = item["genre"][:5] if isinstance(item["genre"], list) else [item["genre"]]
+        if item.get("style"):
+            album.styles = item["style"][:5] if isinstance(item["style"], list) else [item["style"]]
+        album.popularity["discogs_master_id"] = master_id
+        return album
+
+    async def _master_search_candidates(
+        self,
+        client,
+        results: List[dict],
+        *,
+        query: str,
+        limit: int,
+    ) -> List[AlbumMetadata]:
+        """Return the whole recall pool, resolving only a direct identity hit."""
+        items = list(results or [])[:max(1, min(limit, 50))]
+        query_key = self._compact_identity(query)
+        direct_matches: List[dict] = []
+        for item in items:
+            title_full = str(item.get("title") or "")
+            parts = title_full.split(" - ", 1) if " - " in title_full else ["", title_full]
+            full_key = self._compact_identity(title_full)
+            title_key = self._compact_identity(parts[-1])
+            if query_key and query_key in {full_key, title_key}:
+                direct_matches.append(item)
+
+        if direct_matches:
+            try:
+                resolved = await self._album_from_master_search_result(client, direct_matches[0])
+            except Exception as exc:
+                logger.warning(f"[Discogs API] master直接命中解析失败: {exc}")
+                resolved = None
+            if resolved:
+                return [resolved]
+
+        return [
+            album
+            for album in (self._album_from_master_search_summary(item) for item in items)
+            if album is not None
+        ]
 
     async def _album_from_master_search_result(self, client, item: dict) -> Optional[AlbumMetadata]:
         """Convert a Discogs master hit to the earliest release version candidate."""
@@ -402,12 +460,20 @@ class DiscogsAdvancedScraper(BaseAdvancedScraper):
         have_count = community.get("have", 0) or 0
         want_count = community.get("want", 0) or 0
         rating = community.get("rating", {}) or {}
+        release_id = data.get("id") or self._extract_release_id(album.url)
+        master_id = data.get("master_id") or ""
+        source_url = f"{self.base_url}/release/{release_id}" if release_id else album.url
         album.scores["discogs"] = {
             "score": rating.get("average", 0) or 0,
             "count": rating.get("count", 0) or 0,
             "max": 5.0,
             "have": have_count,
             "want": want_count,
+            "scope": "release",
+            "release_id": release_id,
+            "master_id": master_id,
+            "source_url": source_url,
+            "retrieved_at": album.scraped_at,
         }
         album.popularity.update({
             "discogs_have": have_count,
@@ -433,8 +499,8 @@ class DiscogsAdvancedScraper(BaseAdvancedScraper):
                 "field": "release_detail",
                 "source": "Discogs",
                 "note": "release API detail",
-                "location": "发行格式、厂牌与曲目",
-                "url": album.url,
+                "location": f"具体发行版本 #{release_id} 的格式、厂牌、曲目与版本评分" if release_id else "具体发行版本的格式、厂牌、曲目与版本评分",
+                "url": source_url,
             })
 
         return album
@@ -593,7 +659,16 @@ class DiscogsAdvancedScraper(BaseAdvancedScraper):
                 score_text = rating_elem.get_text(strip=True)
                 score_match = re.search(r'([\d.]+)', score_text)
                 if score_match:
-                    album.scores["discogs"] = {"score": float(score_match.group())}
+                    release_id = self._extract_release_id(url)
+                    if release_id:
+                        album.scores["discogs"] = {
+                            "score": float(score_match.group()),
+                            "max": 5.0,
+                            "scope": "release",
+                            "release_id": release_id,
+                            "source_url": f"{self.base_url}/release/{release_id}",
+                            "retrieved_at": album.scraped_at,
+                        }
 
             if not album.title and not album.artist:
                 logger.debug(f"[Discogs] 页面未解析出有效发行身份，忽略: {url}")

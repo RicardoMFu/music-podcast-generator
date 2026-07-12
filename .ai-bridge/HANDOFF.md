@@ -1,8 +1,8 @@
 # Handoff
 
 - Updated: 2026-07-12
-- State: public baseline published and CI verified
-- Immediate next action: choose the first product improvement and implement it on a feature branch
+- State: mobile search and evidence-bound script hardening completed on `fix/mobile-search-script-quality`
+- Immediate next action: review and merge the feature pull request after CI, then perform one physical iPhone/Safari retest through the normal public tunnel
 
 ## What has been decided
 
@@ -28,10 +28,20 @@ Live crawler checks depend on third-party sites and can be slow or rate-limited.
 ## Latest verification
 
 - Python: 3.12.13 in .venv
-- Unit tests: 86 passed
+- Unit tests: 125 passed
 - Offline workflow: pass
 - Streamlit smoke: HTTP 200
 - Public repository gate: pass
 - Public repository: https://github.com/RicardoMFu/music-podcast-generator
 - Remote main: 0e66ac4aad9d928f1fe6d8fb7bb5a91dbf0d5da9
 - GitHub Actions CI: success (run 29181604991)
+
+## Latest feature verification
+
+- Engineering log: `docs/logs/2026-07-12-mobile-search-script-quality.md`.
+- Exact compact query: `the kills-midnightboom`.
+- Live limits 5 and 36: both returned only The Kills - Midnight Boom in about 24.8s and 24.2s.
+- Discogs provenance: master 65346, release 1308403; album URL, primary release and score URL agree.
+- RYM: explicitly unavailable; canonical manual-review URL retained.
+- Offline script quality: score 100, duplicate occurrences 0, max cross-section similarity 0.109, sentence-length P95 41.
+- Browser: mobile touch emulation and desktop viewport/keyboard checks passed; physical Safari remains unverified.

@@ -17,7 +17,15 @@ from src.config import settings
 from src.scrapers.advanced_base import (
     AlbumMetadata, DataExporter
 )
-from src.scrapers.service import build_collection_summary, complete_album_research_sources, fetch_albums, fetch_album_research
+from src.scrapers.service import (
+    build_collection_summary,
+    compact_query_text,
+    complete_album_research_sources,
+    fetch_albums,
+    fetch_album_research,
+    normalize_query_text,
+    parse_album_query,
+)
 from src.scrapers.source_catalog import SOURCE_CATALOG, source_options_by_group
 from src.scrapers.elite_scraper import (
     EliteAlbumScraper, ElitePodcastScriptGenerator,
@@ -29,8 +37,10 @@ from src.generator.podcast_ready import (
     prepare_album_for_podcast_generation,
 )
 from src.generator.script_builder import generate_topic_script, validate_script_against_album
+from src.utils.score_format import score_payload_is_usable
 from src.storage.file_manager import file_manager
 from src.ui.state_history import (
+    DEFAULT_STATE_KEYS,
     file_undo_available,
     last_file_undo_label,
     last_undo_label,
@@ -41,6 +51,7 @@ from src.ui.state_history import (
     undo_available,
     undo_last_state,
 )
+from src.ui.research_cache import search_cache_identity
 from src.ui.theme import (
     apply_theme, title, card, metric_card, divider, status_badge,
     album_card, progress_bar, score_compare, track_list, tag_cloud,
@@ -74,6 +85,14 @@ if "scraped_metadata" not in st.session_state:
     st.session_state.scraped_metadata = []  # 新增：完整的AlbumMetadata
 if "generated_script" not in st.session_state:
     st.session_state.generated_script = ""
+if "generated_script_original" not in st.session_state:
+    st.session_state.generated_script_original = st.session_state.generated_script
+if "generated_script_editor" not in st.session_state:
+    st.session_state.generated_script_editor = st.session_state.generated_script
+if "generated_script_album_key" not in st.session_state:
+    st.session_state.generated_script_album_key = ""
+if "generated_script_unbound" not in st.session_state:
+    st.session_state.generated_script_unbound = False
 if "current_topic" not in st.session_state:
     st.session_state.current_topic = ""
 if "current_page" not in st.session_state:
@@ -174,7 +193,17 @@ def render_security_banner():
 
 def push_ui_undo(action_label: str):
     """Record a user-facing state snapshot before a workflow action."""
-    push_undo_state(st.session_state, action_label)
+    push_undo_state(
+        st.session_state,
+        action_label,
+        keys=[
+            *DEFAULT_STATE_KEYS,
+            "generated_script_original",
+            "generated_script_editor",
+            "generated_script_album_key",
+            "generated_script_unbound",
+        ],
+    )
 
 
 def record_file_undo(path: str | Path, action_label: str, operation: str = "delete_path"):
@@ -205,12 +234,15 @@ def select_album(album: AlbumMetadata, index=None, page: str = "", record_undo: 
         push_ui_undo(f"选择专辑：{album.artist} - {album.title}")
     st.session_state.selected_album = album
     st.session_state.selected_album_index = index
+    st.session_state.generated_script_unbound = False
     st.session_state.current_topic = f"深度分析{album.artist}的专辑《{album.title}》"
     if page:
         st.session_state.current_page = page
 
 
 def get_selected_album():
+    if st.session_state.get("generated_script_unbound") and st.session_state.get("generated_script"):
+        return None
     selected = st.session_state.get("selected_album")
     if isinstance(selected, AlbumMetadata):
         return selected
@@ -241,6 +273,47 @@ def update_selected_album(album: AlbumMetadata):
     elif len(albums) == 1:
         albums[0] = album
         st.session_state.scraped_metadata = albums
+
+
+def album_binding_key(album: Optional[AlbumMetadata]) -> str:
+    if not isinstance(album, AlbumMetadata):
+        return ""
+    return f"{compact_query_text(album.artist)}::{compact_query_text(album.title)}"
+
+
+def generation_profile() -> dict:
+    """Combine taste settings with recent private, approved revisions."""
+    profile = dict(file_manager.load_taste_profile() or {})
+    profile["approved_style_revisions"] = file_manager.load_style_revisions()
+    return profile
+
+
+def stage_generated_script(script: str, album: Optional[AlbumMetadata] = None):
+    """Start an editable manuscript while preserving its generated baseline."""
+    value = script or ""
+    st.session_state.generated_script_original = value
+    st.session_state.generated_script = value
+    st.session_state.generated_script_editor = value
+    st.session_state.generated_script_album_key = album_binding_key(album)
+    st.session_state.generated_script_unbound = album is None
+
+
+def stage_archived_script_for_editing(script: str):
+    """Open an archived draft without letting stale shownotes mask the editor."""
+    st.session_state.generated_notes = ""
+    st.session_state.script_fact_check = {}
+    st.session_state.generation_completion_report = {}
+    stage_generated_script(script)
+
+
+def sync_generated_script_editor() -> str:
+    """Make the editor buffer authoritative for validation and file actions."""
+    edited = st.session_state.get("generated_script_editor")
+    if edited is None:
+        edited = st.session_state.get("generated_script", "")
+        st.session_state.generated_script_editor = edited
+    st.session_state.generated_script = edited
+    return edited
 
 
 async def complete_album_by_generation_strategy(album: AlbumMetadata, strategy: str):
@@ -593,13 +666,14 @@ def research_cache_key(
     completion_profile: str,
 ) -> tuple:
     """Build a stable per-parameter cache key for live demo speed."""
+    search_identity, exact_identity = search_cache_identity(mode, search)
     return (
         "album_research",
         tuple(sources or []),
         mode,
-        genre or "",
-        search or "",
-        int(limit),
+        normalize_query_text(genre or ""),
+        search_identity,
+        "exact-identity" if exact_identity else int(limit),
         engine,
         bool(resolve_details),
         int(max_details),
@@ -742,7 +816,7 @@ def page_dashboard():
                         score = data.get("score", 0)
                         count = data.get("count", 0)
                         max_score = data.get("max", 10)
-                        score_display_platform(platform, score, max_score, count)
+                        score_display_platform(platform, score, max_score, count, payload=data)
 
                 if album.tracks:
                     st.markdown("**🎵 曲目预览**")
@@ -862,7 +936,13 @@ def page_scraper():
             deep_album_name = st.text_input("专辑名称", placeholder="例如: Midnight Boom")
             deep_artist_name = st.text_input("艺术家名称", placeholder="例如: The Kills")
 
-        limit = st.slider("采集数量", 5, 50, 20)
+        parsed_search = parse_album_query(search_input) if mode == "搜索专辑" else {}
+        precise_identity = bool(parsed_search.get("artist") and parsed_search.get("title"))
+        if precise_identity:
+            limit = 1
+            st.caption("已识别精确专辑身份：后台固定召回最多 50 个候选，只深挖并返回命中专辑；不再用“采集数量”改变搜索语义。")
+        else:
+            limit = st.slider("采集数量", 5, 50, 20)
         sort_by = st.selectbox(
             "结果排序",
             ["综合推荐", "搜索匹配度", "发行时间（最新优先）", "发行时间（最早优先）", "市场趋势", "资料完整度", "评分可信度", "来源覆盖"],
@@ -947,7 +1027,7 @@ def page_scraper():
                         st.session_state.scraped_metadata = [album]
                         select_album(album, 0, record_undo=False)
                         st.session_state.generated_notes = notes
-                        st.session_state.generated_script = script
+                        stage_generated_script(script, album)
                         st.session_state.script_fact_check = validate_script_against_album(script, album)
                         st.session_state.scrape_summary = build_collection_summary(
                             [album],
@@ -964,8 +1044,8 @@ def page_scraper():
                     col_result1, col_result2, col_result3 = st.columns(3)
                     with col_result1:
                         metric_card("评分平台", len([
-                            platform for platform in album.scores
-                            if str(platform).lower() != "metacritic"
+                            platform for platform, payload in album.scores.items()
+                            if score_payload_is_usable(platform, payload)
                         ]))
                     with col_result2:
                         metric_card("曲目数", album.track_count)
@@ -981,7 +1061,7 @@ def page_scraper():
                             score = data.get("score", 0)
                             count = data.get("count", 0)
                             max_score = data.get("max", 10)
-                            score_display_platform(platform, score, max_score, count)
+                            score_display_platform(platform, score, max_score, count, payload=data)
 
             if st.session_state.get("generated_notes"):
                 st.markdown("---")
@@ -999,11 +1079,16 @@ def page_scraper():
                     )
 
                 with tab2:
-                    st.text_area(
+                    edited_deep_script = st.text_area(
                         "播客脚本",
-                        value=st.session_state.generated_script,
+                        key="generated_script_editor",
                         height=450,
                         label_visibility="collapsed",
+                    )
+                    st.session_state.generated_script = edited_deep_script
+                    st.session_state.script_fact_check = validate_script_against_album(
+                        edited_deep_script,
+                        st.session_state.scraped_metadata[0],
                     )
                     if st.session_state.get("script_fact_check"):
                         fact_check_panel(st.session_state.script_fact_check)
@@ -1336,6 +1421,7 @@ async def scrape_data(source: str, mode: str, genre: str, search: str, limit: in
 # ============================================================
 def page_generator():
     title("播客生成", "PODCAST GENERATOR")
+    sync_generated_script_editor()
 
     # 从采集数据快速选择
     if st.session_state.scraped_metadata:
@@ -1501,7 +1587,7 @@ def page_generator():
                     selected_album, notes, completion_report = asyncio.run(
                         generate_podcast_notes_with_completion(
                             selected_album,
-                            file_manager.load_taste_profile(),
+                            generation_profile(),
                             completion_strategy,
                         )
                     )
@@ -1531,15 +1617,24 @@ def page_generator():
                         st.session_state.generation_completion_report = completion_report
                     if selected_album and manuscript_mode == "资料型 shownotes":
                         script = ElitePodcastScriptGenerator(
-                            profile=file_manager.load_taste_profile()
+                            profile=generation_profile()
                         ).generate_professional_album_brief(selected_album)
                     else:
                         script = generate_script(topic, "深度分析", instructions, selected_album=selected_album)
-                    st.session_state.generated_script = script
+                    stage_generated_script(script, selected_album)
                     st.session_state.current_topic = topic
                     st.session_state.script_fact_check = validate_script_against_album(script, selected_album)
 
-        if cols[2].button("💾 保存草稿", use_container_width=True, disabled=read_only_mode()):
+        draft_binding_mismatch = bool(
+            st.session_state.get("generated_script")
+            and album_binding_key(selected_album)
+            and st.session_state.get("generated_script_album_key") != album_binding_key(selected_album)
+        )
+        if cols[2].button(
+            "💾 保存草稿",
+            use_container_width=True,
+            disabled=read_only_mode() or draft_binding_mismatch,
+        ):
             if not guard_mutation("保存草稿"):
                 st.stop()
             if st.session_state.generated_script:
@@ -1559,12 +1654,23 @@ def page_generator():
         section_header("生成的脚本", "GEN-OUT")
 
         if st.session_state.generated_script:
-            st.text_area(
+            edited_script = st.text_area(
                 "脚本内容",
-                value=st.session_state.generated_script,
+                key="generated_script_editor",
                 height=400,
                 label_visibility="collapsed",
             )
+            st.session_state.generated_script = edited_script
+            st.session_state.script_fact_check = validate_script_against_album(
+                edited_script,
+                get_selected_album(),
+            )
+            current_album = get_selected_album()
+            current_album_key = album_binding_key(current_album)
+            script_album_key = str(st.session_state.get("generated_script_album_key") or "")
+            binding_mismatch = bool(current_album_key and script_album_key != current_album_key)
+            if binding_mismatch:
+                st.warning("当前文稿与新选专辑不匹配；请重新生成后再保存或学习表达。")
             if st.session_state.get("script_fact_check"):
                 fact_check_panel(st.session_state.script_fact_check)
             if st.session_state.get("generation_completion_report"):
@@ -1575,23 +1681,62 @@ def page_generator():
                 defects = "、".join(report.get("brief_defects_after_retry") or []) or "无"
                 st.caption(f"自动补全：{rounds}轮；补全前缺失：{before}；补全后缺失：{after}；口播缺陷扫描：{defects}")
 
-            cols = st.columns(2)
+            cols = st.columns(3)
             cols[0].download_button(
                 "📥 下载脚本",
-                st.session_state.generated_script,
+                edited_script,
                 file_name="podcast_script.md",
                 mime="text/markdown",
             )
 
-            if cols[1].button("📁 保存并归档", use_container_width=True, disabled=read_only_mode()):
+            if cols[1].button(
+                "📁 保存并归档",
+                use_container_width=True,
+                disabled=read_only_mode() or binding_mismatch,
+            ):
                 if not guard_mutation("保存并归档"):
                     st.stop()
                 topic_name = topic or st.session_state.current_topic or "新一期"
                 ep_dir = file_manager.create_episode(title=topic_name)
-                file_manager.save_ai_draft(ep_dir, st.session_state.generated_script)
+                file_manager.save_ai_draft(ep_dir, edited_script)
                 file_manager.update_meta(ep_dir, status="draft")
                 record_file_undo(ep_dir, "保存并归档")
                 st.success(f"✅ 已保存并归档到 {ep_dir.name}")
+
+            learning_disabled = bool(
+                read_only_mode()
+                or binding_mismatch
+                or st.session_state.get("script_fact_check", {}).get("status") == "fail"
+            )
+            if cols[2].button(
+                "✅ 保存定稿并学习表达",
+                use_container_width=True,
+                disabled=learning_disabled,
+            ):
+                if not guard_mutation("保存定稿并学习表达"):
+                    st.stop()
+                topic_name = topic or st.session_state.current_topic or "新一期"
+                original_script = st.session_state.get("generated_script_original", "")
+                ep_dir = file_manager.create_episode(title=topic_name)
+                file_manager.save_ai_draft(ep_dir, original_script or edited_script)
+                file_manager.save_final_draft(ep_dir, edited_script)
+                learned = file_manager.append_style_revisions(
+                    original_script,
+                    edited_script,
+                    context={
+                        "topic": topic_name,
+                        "album": (
+                            f"{selected_album.artist} - {selected_album.title}"
+                            if selected_album else ""
+                        ),
+                        "source": "user_approved_final",
+                    },
+                )
+                record_file_undo(ep_dir, "保存定稿并学习表达")
+                if learned:
+                    st.success(f"✅ 已保存定稿，并积累 {learned} 条私有表达修订")
+                else:
+                    st.success("✅ 已保存定稿；内容与生成原稿一致，本次未追加语料")
         else:
             st.info("💡 输入主题后点击「生成脚本」开始创作")
 
@@ -1600,7 +1745,7 @@ def page_generator():
 
 def generate_script(topic: str, style: str, instructions: str, selected_album=None) -> str:
     """生成播客脚本"""
-    profile = file_manager.load_taste_profile()
+    profile = generation_profile()
     return generate_topic_script(topic, style, instructions, profile, selected_album)
 
 
@@ -1663,7 +1808,7 @@ def page_archive():
 
                 if st.button("✨ 继续编辑", key=f"edit_{ep['number']}", use_container_width=True):
                     push_ui_undo(f"归档继续编辑前：ep{ep['number']:03d}")
-                    st.session_state.generated_script = content
+                    stage_archived_script_for_editing(content)
                     st.session_state.current_topic = ep.get("title", "")
                     st.session_state.current_page = "✨ 播客生成"
                     st.rerun()

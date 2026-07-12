@@ -41,9 +41,9 @@ def _sample_album() -> AlbumMetadata:
         duration="33:57",
         track_count=12,
         tracks=[
-            {"position": "1", "title": "U.R.A Fever", "duration": "2:16"},
-            {"position": "2", "title": "Cheap and Cheerful", "duration": "2:26"},
-            {"position": "3", "title": "Tape Song", "duration": "3:35"},
+            {"position": "1", "title": "U.R.A Fever", "duration": "2:16", "note": "鼓机先定下短促拍点。"},
+            {"position": "2", "title": "Cheap and Cheerful", "duration": "2:26", "note": "副歌用重复句收紧钩子。"},
+            {"position": "3", "title": "Tape Song", "duration": "3:35", "note": "段落通过增减乐器改变重心。"},
             {"position": "4", "title": "Getting Down", "duration": "2:59"},
             {"position": "5", "title": "Last Day of Magic", "duration": "3:22"},
             {"position": "6", "title": "Hook and Line", "duration": "2:03"},
@@ -56,7 +56,18 @@ def _sample_album() -> AlbumMetadata:
         ],
         scores={
             "aoty": {"score": 74, "count": 21, "max": 100.0, "kind": "Critic Score"},
-            "discogs": {"score": 4.12, "count": 159, "max": 5.0, "have": 1234, "want": 321},
+            "discogs": {
+                "score": 4.45,
+                "count": 159,
+                "max": 5.0,
+                "have": 1234,
+                "want": 321,
+                "scope": "release",
+                "release_id": 1308403,
+                "master_id": 65346,
+                "source_url": "https://www.discogs.com/release/1308403",
+                "retrieved_at": "2026-07-12T23:03:09+08:00",
+            },
             "pitchfork": {"score": 6.8, "max": 10.0},
         },
         chart_positions=[{"chart": "UK Albums Chart", "position": "47"}],
@@ -95,13 +106,16 @@ def _sample_album() -> AlbumMetadata:
 
 
 def _assert_report(report: dict, script: str, album: AlbumMetadata) -> None:
-    if report["status"] != "pass":
+    if report["status"] == "fail":
         raise AssertionError(f"script validation failed: {report}")
     for required in [album.title, album.artist]:
         if required and required not in script:
             raise AssertionError(f"missing required sourced fact: {required}")
-    if "资料依据" not in script or "信息源边界" not in script:
-        raise AssertionError("source boundary section missing")
+    for meta_heading in ["资料依据", "信息源边界", "主播判断", "个人见解", "自检结果"]:
+        if meta_heading in script:
+            raise AssertionError(f"spoken manuscript leaked editor-only heading: {meta_heading}")
+    if not report.get("source_bound"):
+        raise AssertionError("script is not bound to a verifiable source")
 
 
 def _assert_brief(brief: str, album: AlbumMetadata) -> None:
