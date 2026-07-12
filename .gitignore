@@ -1,0 +1,71 @@
+# Secrets and machine-local configuration
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Operating system and editor files
+.DS_Store
+Thumbs.db
+Desktop.ini
+.idea/
+.vscode/
+*.swp
+
+# Python environments and generated files
+.venv/
+venv/
+.scrapling-venv/
+__pycache__/
+*.py[cod]
+*.so
+*.dylib
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Application-generated or personal data
+data/*
+!data/README.md
+!data/samples/
+!data/samples/**
+*.sqlite
+*.sqlite3
+*.db
+
+# Raw and exported media live outside Git
+media/raw/
+media/exports/
+media/projects/
+*.wav
+*.flac
+*.aiff
+*.mp3
+*.m4a
+*.aac
+*.mp4
+*.mov
+*.mkv
+
+# Runtime output
+logs/
+cache/
+.cache/
+tmp/
+*.log
+*.tmp
+*.bak
+
+# Local agent state and superseded raw work memory
+.claude/settings.local.json
+codex.md
+
+# Local research archives have separate source-rights boundaries
+/项目知识蒸馏/
+/项目美学UI蒸馏/
+/爬虫知识蒸馏/

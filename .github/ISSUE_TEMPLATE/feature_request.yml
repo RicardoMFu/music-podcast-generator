@@ -1,0 +1,26 @@
+name: Feature request
+description: Propose a focused workflow or product improvement.
+title: "[Feature] "
+labels:
+  - enhancement
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: Which user workflow is blocked or inefficient?
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: Desired outcome
+      description: Describe observable success rather than a preferred implementation.
+    validations:
+      required: true
+  - type: textarea
+    id: boundary
+    attributes:
+      label: Data and source boundary
+      description: Note any private data, external API, copyright, or rate-limit implications.
+

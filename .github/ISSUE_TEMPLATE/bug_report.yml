@@ -1,0 +1,31 @@
+name: Bug report
+description: Report reproducible behavior that differs from the documented workflow.
+title: "[Bug] "
+labels:
+  - bug
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Reproduction
+      description: Include minimal steps and commands. Remove tokens and private data.
+    validations:
+      required: true
+  - type: input
+    id: commit
+    attributes:
+      label: Commit
+      description: Commit SHA or branch.
+  - type: textarea
+    id: verification
+    attributes:
+      label: Verification evidence
+      description: Test output, source status, and whether the failure requires live network access.
+
