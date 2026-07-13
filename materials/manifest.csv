@@ -1,0 +1,5 @@
+asset_id,logical_path,kind,size_bytes,sha256,storage_backend,remote_uri,current,status,license_or_rights,privacy,notes
+workflow-semi-auto,项目知识蒸馏/半自动参考学习工作流.md,markdown,2070,000556B39FA47A169106A76FB5220E9A98A9D0ED8DB3D6C42D4DF953256A108B,external-local,,yes,local-only,rights review required,private-reference,workflow reference not included in public repo
+prompt-semi-auto,项目知识蒸馏/半自动实例prompt.md,markdown,7290,2BB641363DD3F89DC1079C4E2BB503DE90CD6ADD9777E97165977CE858D51796,external-local,,yes,local-only,rights review required,private-reference,prompt reference not included in public repo
+ui-prts-notes,项目美学UI蒸馏/明日方舟UI复现代码指南.md,markdown,27203,9E47EA2416E8EC65179732BBE729A6B8E02E81862A373D8DC7CB7456E0751839,external-local,,yes,local-only,cited sources retain rights,private-reference,design reference not included in public repo
+scrapling-notes,爬虫知识蒸馏/Scrapling爬虫技巧知识蒸馏.md,markdown,8680,C35E77F00877E1496EA865BB90E5DFEE25DD29CB5A2E1932059887C649C2B954,external-local,https://github.com/D4Vinci/Scrapling,yes,local-only,upstream BSD-3-Clause; summary rights review required,private-reference,local notes at upstream commit 149050685e2c0d8f511bfc042b5da247f9942afd
