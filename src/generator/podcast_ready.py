@@ -11,6 +11,7 @@ from typing import Any, Callable, Awaitable, Dict, List, Optional
 
 from src.scrapers.advanced_base import AlbumMetadata
 from src.scrapers.service import ScrapeResult, fetch_album_research, merge_album_metadata
+from src.utils.score_format import score_payload_is_usable
 
 
 FetchAlbumResearch = Callable[..., Awaitable[ScrapeResult]]
@@ -65,8 +66,7 @@ def podcast_missing_fields(album: Optional[AlbumMetadata]) -> List[str]:
         missing.append("发行格式")
     scored_platforms = [
         platform for platform, payload in (album.scores or {}).items()
-        if str(platform).lower() != "metacritic"
-        if payload.get("score") not in {"", None, 0}
+        if score_payload_is_usable(platform, payload)
     ]
     if len(scored_platforms) < 2:
         missing.append("评分参考")
@@ -89,8 +89,8 @@ def podcast_ready_report(album: Optional[AlbumMetadata]) -> Dict[str, Any]:
         "track_count": (album.track_count or len(album.tracks)) if album else 0,
         "format_count": len(album.format_types) if album else 0,
         "score_platforms": sorted(
-            platform for platform in (album.scores or {})
-            if str(platform).lower() != "metacritic"
+            platform for platform, payload in (album.scores or {}).items()
+            if score_payload_is_usable(platform, payload)
         ) if album else [],
     }
 

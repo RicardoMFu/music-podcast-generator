@@ -1,39 +1,77 @@
+# Secrets and machine-local configuration
 .env
 .env.*
+!.env.example
 *.pem
 *.key
-*secret*
-*password*
-*token*
+*.p12
+*.pfx
+
+# Operating system and editor files
 .DS_Store
 Thumbs.db
-.vscode/
+Desktop.ini
 .idea/
-__pycache__/
-*.pyc
+.vscode/
+*.swp
+
+# Python environments and generated files
 .venv/
 venv/
-node_modules/
-dist/
-build/
-*.log
+.scrapling-venv/
+__pycache__/
+*.py[cod]
+*.so
+*.dylib
+.pytest_cache/
+.playwright-cli/
+.playwright/
+output/playwright/
+el.value
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Application-generated or personal data
+data/*
+!data/README.md
+!data/samples/
+!data/samples/**
+*.sqlite
+*.sqlite3
+*.db
+
+# Raw and exported media live outside Git
+media/raw/
+media/exports/
+media/projects/
+*.wav
+*.flac
+*.aiff
+*.mp3
+*.m4a
+*.aac
+*.mp4
+*.mov
+*.mkv
+
+# Runtime output
 logs/
+!docs/logs/
+!docs/logs/*.md
 cache/
 .cache/
 tmp/
-*.bak
+*.log
 *.tmp
-# Large media - use external storage
-*.mp4
-*.mov
-*.wav
-*.flac
-*.zip
-*.rar
-*.7z
-# Database files
-*.db
-*.sqlite3
-venv/
-.scrapling-venv/
-.scrapling-venv/
+*.bak
+
+# Local agent state and superseded raw work memory
+.claude/settings.local.json
+codex.md
+
+# Local research archives have separate source-rights boundaries
+/项目知识蒸馏/
+/项目美学UI蒸馏/
+/爬虫知识蒸馏/

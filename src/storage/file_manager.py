@@ -10,6 +10,7 @@ from typing import Optional
 from loguru import logger
 
 from src.config import settings
+from src.generator.style_corpus import build_revision_pairs
 
 
 class FileManager:
@@ -84,6 +85,56 @@ class FileManager:
         with open(episode_dir / "final_draft.md", "w", encoding="utf-8") as f:
             f.write(content)
         self.update_meta(episode_dir, status="final")
+
+    def append_style_revisions(
+        self,
+        before: str,
+        after: str,
+        *,
+        context: Optional[dict] = None,
+    ) -> int:
+        """Append user-approved sentence revisions to the private style corpus.
+
+        The JSONL file lives under ``data/taste`` and is ignored by the public
+        repository. Identical manuscripts produce no pairs and do not touch the
+        file.
+        """
+        pairs = build_revision_pairs(before or "", after or "")
+        if not pairs:
+            return 0
+
+        self.taste_dir.mkdir(parents=True, exist_ok=True)
+        corpus_path = self.taste_dir / "style_revisions.jsonl"
+        approved_at = datetime.now().isoformat()
+        shared_context = {
+            str(key): value
+            for key, value in (context or {}).items()
+            if value is not None
+        }
+        with open(corpus_path, "a", encoding="utf-8") as corpus_file:
+            for pair in pairs:
+                record = {
+                    **pair,
+                    "approved_at": approved_at,
+                    **shared_context,
+                }
+                corpus_file.write(json.dumps(record, ensure_ascii=False) + "\n")
+        return len(pairs)
+
+    def load_style_revisions(self, limit: int = 200) -> list[dict]:
+        """Load recent approved private revision pairs for exact reuse."""
+        corpus_path = self.taste_dir / "style_revisions.jsonl"
+        if not corpus_path.exists():
+            return []
+        records: list[dict] = []
+        for line in corpus_path.read_text(encoding="utf-8").splitlines():
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(record, dict) and record.get("approved") is not False:
+                records.append(record)
+        return records[-max(1, min(int(limit or 1), 1000)):]
 
     def save_raw_data(self, episode_dir: Path, data: dict):
         """保存原始数据"""

@@ -1,8 +1,0 @@
-{
-  "permissions": {
-    "allow": [
-      "Bash(curl -s http://localhost:7860)",
-      "Bash(chmod +x *)"
-    ]
-  }
-}

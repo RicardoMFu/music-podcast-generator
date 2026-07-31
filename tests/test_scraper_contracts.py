@@ -11,6 +11,8 @@ class EliteDiscogsParserTests(unittest.TestCase):
 
         scraper._parse_discogs_detail(
             {
+                "id": 1308403,
+                "master_id": 65346,
                 "title": "The Kills - Midnight Boom",
                 "released": "2008-03-10",
                 "country": "GB",
@@ -49,6 +51,9 @@ class EliteDiscogsParserTests(unittest.TestCase):
         self.assertEqual(album.scores["discogs"]["max"], 5.0)
         self.assertEqual(album.scores["discogs"]["count"], 0)
         self.assertEqual(album.scores["discogs"]["have"], 1234)
+        self.assertEqual(album.scores["discogs"]["scope"], "release")
+        self.assertEqual(album.scores["discogs"]["release_id"], 1308403)
+        self.assertEqual(album.scores["discogs"]["source_url"], "https://www.discogs.com/release/1308403")
         self.assertEqual(album.track_count, 2)
         self.assertEqual([track["title"] for track in album.tracks], ["U.R.A Fever", "Cheap and Cheerful"])
         self.assertIn("Alex Epton", album.personnel["production"])
@@ -56,6 +61,68 @@ class EliteDiscogsParserTests(unittest.TestCase):
 
 
 class ScraperServiceTests(unittest.IsolatedAsyncioTestCase):
+    def test_unbound_discogs_score_does_not_influence_ranking_or_summary(self):
+        from src.scrapers.service import (
+            _score_platform_count,
+            album_market_trend_score,
+            album_score_profile,
+            build_collection_summary,
+        )
+
+        payload = {
+            "score": 4.45,
+            "max": 5.0,
+            "count": 159,
+            "have": 500,
+            "want": 100,
+        }
+        unbound = AlbumMetadata(title="Example", artist="Artist", scores={"discogs": payload})
+
+        trend, basis = album_market_trend_score(unbound)
+        baseline_trend, baseline_basis = album_market_trend_score(
+            AlbumMetadata(title="Example", artist="Artist")
+        )
+        profile = album_score_profile(unbound)
+        summary = build_collection_summary([unbound])
+
+        self.assertEqual(_score_platform_count(unbound), 0)
+        self.assertEqual(trend, baseline_trend)
+        self.assertEqual(basis, baseline_basis)
+        self.assertFalse(any(item.startswith("discogs_") for item in basis))
+        self.assertEqual(profile["weighted_score"], 0)
+        self.assertEqual(profile["platform_count"], 0)
+        self.assertEqual(summary["score_platforms"], [])
+        self.assertEqual(summary["with_scores"], 0)
+
+        bound = AlbumMetadata(title="Example", artist="Artist", scores={
+            "discogs": {
+                **payload,
+                "scope": "release",
+                "release_id": 123,
+                "source_url": "https://www.discogs.com/release/123",
+            }
+        })
+        bound_trend, bound_basis = album_market_trend_score(bound)
+        self.assertEqual(_score_platform_count(bound), 1)
+        self.assertGreater(bound_trend, 0)
+        self.assertIn("discogs_score", bound_basis)
+
+    async def test_precise_rym_fallback_never_returns_a_different_album(self):
+        from src.scrapers.service import fetch_albums
+
+        for query in ("The Kills - Midnight Boom", "the kills-midnightboom"):
+            with self.subTest(query=query):
+                result = await fetch_albums(
+                    source="rym",
+                    mode="搜索专辑",
+                    search=query,
+                    limit=1,
+                )
+                self.assertEqual(result.albums, [])
+                diagnostics = result.summary.get("search_diagnostics", {})
+                self.assertTrue(diagnostics.get("precise_search"))
+                self.assertFalse(diagnostics.get("target_found"))
+
     def test_normalize_engine_maps_ui_labels_to_scraper_engines(self):
         from src.scrapers.service import normalize_engine
 
@@ -123,7 +190,16 @@ class ScraperServiceTests(unittest.IsolatedAsyncioTestCase):
             genres=["Indie Rock", "Dance-Punk"],
             tracks=[{"title": "U.R.A Fever"}, {"title": "Cheap and Cheerful"}],
             scores={
-                "discogs": {"score": 4.12, "count": 1234, "max": 5.0, "have": 1234, "want": 321},
+                "discogs": {
+                    "score": 4.12,
+                    "count": 1234,
+                    "max": 5.0,
+                    "have": 1234,
+                    "want": 321,
+                    "scope": "release",
+                    "release_id": 1308403,
+                    "source_url": "https://www.discogs.com/release/1308403",
+                },
                 "pitchfork": {"score": 6.8, "max": 10.0},
             },
             chart_positions=[{"chart": "UK Albums Chart", "position": "47"}],
@@ -178,14 +254,204 @@ class ScraperServiceTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual([album.title for album in filtered], ["Untrue"])
 
+    def test_compact_artist_album_query_matches_case_and_missing_title_spaces(self):
+        from src.scrapers.service import (
+            album_search_relevance,
+            apply_market_trend_signals,
+            compact_query_text,
+            filter_precise_search_results,
+            parse_album_query,
+        )
+
+        query = "the kills-midnightboom"
+        parsed = parse_album_query(query)
+        exact = AlbumMetadata(title="Midnight Boom", artist="The Kills", source="musicbrainz")
+        noise = AlbumMetadata(title="Boom", artist="Other Artist", source="musicbrainz")
+
+        self.assertEqual(parsed["artist"], "the kills")
+        self.assertEqual(parsed["title"], "midnightboom")
+        self.assertEqual(compact_query_text(parsed["title"]), compact_query_text(exact.title))
+        self.assertEqual(album_search_relevance(exact, query), 100.0)
+
+        ranked = apply_market_trend_signals([noise, exact], search=query, mode="搜索专辑")
+        filtered = filter_precise_search_results(ranked, mode="搜索专辑", search=query)
+        self.assertEqual([album.title for album in filtered], ["Midnight Boom"])
+
+    def test_compact_query_parser_preserves_artist_punctuation_and_title_colons(self):
+        from src.scrapers.service import parse_album_query
+
+        cases = {
+            "Jay-Z-TheBlueprint": ("jay z", "theblueprint"),
+            "Jay-Z-4:44": ("jay z", "4 44"),
+            "AC/DC‑Back in Black": ("ac dc", "back in black"),
+            "The The―Soul Mining": ("the the", "soul mining"),
+            "The The-Soul Mining: Expanded Edition": ("the the", "soul mining expanded edition"),
+            "ＡＣ／ＤＣ－ＢａｃｋｉｎＢｌａｃｋ": ("ac dc", "backinblack"),
+            "Beyoncé-4": ("beyoncé", "4"),
+            "Ed Sheeran-X": ("ed sheeran", "x"),
+            "U2-Z": ("u2", "z"),
+        }
+        for query, expected in cases.items():
+            with self.subTest(query=query):
+                parsed = parse_album_query(query)
+                self.assertEqual((parsed["artist"], parsed["title"]), expected)
+
+    def test_precise_identity_never_crosses_artist_title_boundary(self):
+        from src.scrapers.service import (
+            _album_matches_query_identity,
+            apply_market_trend_signals,
+            filter_precise_search_results,
+        )
+
+        query = "Jay-Z - TheBlueprint"
+        wrong = AlbumMetadata(title="Z The Blueprint", artist="Jay", source="discogs")
+        exact = AlbumMetadata(title="The Blueprint", artist="Jay-Z", source="musicbrainz")
+        self.assertFalse(_album_matches_query_identity(wrong, query))
+        self.assertTrue(_album_matches_query_identity(exact, query))
+
+        ranked = apply_market_trend_signals([wrong, exact], search=query, mode="搜索专辑")
+        filtered = filter_precise_search_results(ranked, mode="搜索专辑", search=query)
+        self.assertEqual([(item.artist, item.title) for item in filtered], [("Jay-Z", "The Blueprint")])
+
+    def test_precise_filter_returns_empty_instead_of_wrong_single_candidate(self):
+        from src.scrapers.service import filter_precise_search_results
+
+        wrong = AlbumMetadata(title="Other Album", artist="Other Artist", source="discogs")
+        self.assertEqual(
+            filter_precise_search_results([wrong], mode="搜索专辑", search="The The-SoulMining"),
+            [],
+        )
+
+    def test_compact_album_identity_merges_title_spacing_variants(self):
+        from src.scrapers.service import merge_album_collection
+
+        merged = merge_album_collection([
+            AlbumMetadata(title="Midnight Boom", artist="The Kills", source="discogs"),
+            AlbumMetadata(title="midnightboom", artist="the kills", source="pitchfork"),
+        ])
+        self.assertEqual(len(merged), 1)
+
+    def test_discogs_release_identity_stays_consistent_during_merge(self):
+        from src.scrapers.service import merge_album_metadata
+
+        base = AlbumMetadata(
+            title="Album",
+            artist="Artist",
+            url="https://www.discogs.com/release/100",
+            source="discogs",
+            scores={"discogs": {
+                "score": 4.0,
+                "count": 10,
+                "release_id": 100,
+                "scope": "release",
+                "source_url": "https://www.discogs.com/release/100",
+            }},
+            popularity={"discogs_primary_release_id": 100},
+        )
+        other_version = AlbumMetadata(
+            title="Album",
+            artist="Artist",
+            url="https://www.discogs.com/release/200",
+            source="discogs",
+            scores={"discogs": {
+                "score": 4.9,
+                "count": 999,
+                "release_id": 200,
+                "scope": "release",
+                "source_url": "https://www.discogs.com/release/200",
+            }},
+            popularity={"discogs_primary_release_id": 200},
+        )
+
+        merged = merge_album_metadata(base, other_version)
+
+        self.assertEqual(str(merged.scores["discogs"]["release_id"]), "100")
+        self.assertEqual(str(merged.popularity["discogs_primary_release_id"]), "100")
+        self.assertIn("/release/100", merged.url)
+        self.assertIn("/release/100", merged.scores["discogs"]["source_url"])
+
+    async def test_exact_search_recovers_target_before_details_independent_of_ui_limit(self):
+        from src.scrapers.service import fetch_albums
+
+        class FakeDiscogs:
+            name = "discogs"
+
+            def __init__(self):
+                self.search_calls = []
+                self.detail_calls = []
+
+            async def search(self, query, limit):
+                self.search_calls.append((query, limit))
+                if query == "the kills":
+                    return [
+                        *[
+                            AlbumMetadata(
+                                title=f"Noise {index}",
+                                artist="Other Artist",
+                                url=f"https://www.discogs.com/release/{index}",
+                                source="discogs",
+                            )
+                            for index in range(17)
+                        ],
+                        AlbumMetadata(
+                            title="Midnight Boom",
+                            artist="The Kills",
+                            url="https://www.discogs.com/release/1308403",
+                            source="discogs",
+                        ),
+                    ][:limit]
+                return [
+                    AlbumMetadata(
+                        title=f"Wrong {index}",
+                        artist="Other Artist",
+                        url=f"https://www.discogs.com/release/{100 + index}",
+                        source="discogs",
+                    )
+                    for index in range(limit)
+                ]
+
+            async def scrape_album(self, url):
+                self.detail_calls.append(url)
+                return AlbumMetadata(
+                    title="Midnight Boom",
+                    artist="The Kills",
+                    label="Domino",
+                    url=url,
+                    source="discogs",
+                )
+
+        for ui_limit in [5, 20, 26, 36, 50]:
+            scraper = FakeDiscogs()
+            result = await fetch_albums(
+                source="discogs",
+                mode="搜索专辑",
+                search="the kills-midnightboom",
+                limit=ui_limit,
+                engine="auto",
+                resolve_details=True,
+                max_details=5,
+                scraper_factory=lambda source, engine: scraper,
+            )
+
+            self.assertEqual([album.title for album in result.albums], ["Midnight Boom"])
+            self.assertIn(("the kills", 50), scraper.search_calls)
+            self.assertEqual(scraper.detail_calls, ["https://www.discogs.com/release/1308403"])
+            self.assertTrue(result.summary["search_diagnostics"]["recovery_used"])
+
     def test_precise_album_search_canonicalizes_artist_title_result_names(self):
-        from src.scrapers.service import canonicalize_precise_search_albums
+        from src.scrapers.service import canonicalize_precise_search_albums, merge_album_metadata
 
         pitchfork = AlbumMetadata(title="Charli XCX Brat", artist="Charli XCX", source="pitchfork")
+        compact = AlbumMetadata(title="The Kills Midnight Boom", artist="The Kills", source="pitchfork")
 
         canonicalize_precise_search_albums([pitchfork], mode="搜索专辑", search="Charli XCX - Brat")
+        canonicalize_precise_search_albums([compact], mode="搜索专辑", search="the kills-midnightboom")
 
         self.assertEqual(pitchfork.title, "Brat")
+        self.assertEqual(compact.title, "Midnight Boom")
+        compact.title = "midnightboom"
+        merge_album_metadata(compact, AlbumMetadata(title="Midnight Boom", artist="The Kills"))
+        self.assertEqual(compact.title, "Midnight Boom")
 
     def test_source_catalog_contains_editorial_platform_and_social_channels(self):
         from src.scrapers.source_catalog import SOURCE_CATALOG, source_options_by_group
@@ -251,7 +517,7 @@ class ScraperServiceTests(unittest.IsolatedAsyncioTestCase):
                     return []
                 return [
                     AlbumMetadata(
-                        title=f"Midnight Boom {index}",
+                        title="Midnight Boom" if index == 0 else f"Midnight Boom {index}",
                         artist="The Kills",
                         url=f"https://example.com/release/{index}",
                         source="discogs",
@@ -286,7 +552,7 @@ class ScraperServiceTests(unittest.IsolatedAsyncioTestCase):
             scraper_factory=factory,
         )
 
-        self.assertEqual(FakeScraper.detail_calls, 3)
+        self.assertEqual(FakeScraper.detail_calls, 1)
         self.assertEqual(result.summary["completion_profile"], "balanced")
         self.assertIn("discogs", result.summary["requested_sources"])
         self.assertIn("pitchfork", result.summary["requested_sources"])
@@ -420,7 +686,17 @@ class ScraperServiceTests(unittest.IsolatedAsyncioTestCase):
             tracks=[{"title": "Track", "duration": "3:00"}],
             track_count=1,
             duration="3:00",
-            scores={"discogs": {"score": 4.2, "count": 20, "max": 5.0}, "aoty": {"score": 80, "max": 100}},
+            scores={
+                "discogs": {
+                    "score": 4.2,
+                    "count": 20,
+                    "max": 5.0,
+                    "scope": "release",
+                    "release_id": 1,
+                    "source_url": "https://www.discogs.com/release/1",
+                },
+                "aoty": {"score": 80, "max": 100},
+            },
             reviews=[{"source": "Pitchfork", "quote": "A verified review."}],
             source_evidence=[{"source": "Discogs", "url": "https://www.discogs.com/release/1"}],
         )
@@ -552,7 +828,7 @@ class ScraperServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(album.source, "discogs+pitchfork")
         self.assertEqual(result.summary["detail_enriched"], 2)
 
-    async def test_complete_dossier_merges_multiple_discogs_formats_for_same_album(self):
+    async def test_complete_dossier_keeps_one_discogs_release_identity_before_details(self):
         from src.scrapers.service import fetch_album_research
 
         class FakeDiscogs:
@@ -578,7 +854,15 @@ class ScraperServiceTests(unittest.IsolatedAsyncioTestCase):
                         title="Midnight Boom",
                         artist="The Kills",
                         format_types=["Vinyl (LP, Album)"],
-                        scores={"discogs": {"score": 4.45, "count": 159, "max": 5.0, "have": 2559}},
+                        scores={"discogs": {
+                            "score": 4.45,
+                            "count": 159,
+                            "max": 5.0,
+                            "have": 2559,
+                            "scope": "release",
+                            "release_id": 1,
+                            "source_url": "https://www.discogs.com/release/1",
+                        }},
                         source="discogs",
                     )
                 return AlbumMetadata(
@@ -608,9 +892,10 @@ class ScraperServiceTests(unittest.IsolatedAsyncioTestCase):
 
         album = result.albums[0]
         self.assertIn("Vinyl (LP, Album)", album.format_types)
-        self.assertIn("CD (Album, Stereo)", album.format_types)
+        self.assertNotIn("CD (Album, Stereo)", album.format_types)
         self.assertEqual(album.scores["discogs"]["count"], 159)
         self.assertEqual(album.scores["discogs"]["have"], 2559)
+        self.assertEqual(album.scores["discogs"]["release_id"], 1)
 
     async def test_complete_dossier_dedupes_personnel_case_insensitively(self):
         from src.scrapers.service import merge_album_metadata
@@ -670,7 +955,13 @@ class ScraperServiceTests(unittest.IsolatedAsyncioTestCase):
             tracks=[{"title": "Track One"}],
             track_count=1,
             scores={
-                "discogs": {"score": 4.0, "max": 5.0},
+                "discogs": {
+                    "score": 4.0,
+                    "max": 5.0,
+                    "scope": "release",
+                    "release_id": 1,
+                    "source_url": "https://www.discogs.com/release/1",
+                },
                 "pitchfork": {"score": 7.0, "max": 10.0},
             },
             source_evidence=[{"source": "Discogs", "field": "release_detail", "note": "release API detail", "url": "https://www.discogs.com/release/1"}],
@@ -820,7 +1111,8 @@ class ScraperServiceTests(unittest.IsolatedAsyncioTestCase):
         )
 
         self.assertEqual(result.albums[0].title, "Midnight Boom")
-        self.assertGreater(result.albums[0].popularity["relevance_score"], result.albums[1].popularity["relevance_score"])
+        self.assertEqual(len(result.albums), 1)
+        self.assertEqual(result.albums[0].popularity["relevance_score"], 100.0)
         self.assertGreater(result.summary["avg_trend_score"], 0)
         self.assertEqual(result.summary["top_trend_album"], "Midnight Boom")
 
@@ -1015,6 +1307,37 @@ class DiscogsParserTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(album.popularity["discogs_version_basis"], "master_versions_released_asc_official_tiebreak")
         self.assertEqual(album.source_evidence[-1]["note"], "master versions first-release candidates")
 
+    async def test_discogs_artist_recovery_keeps_master_target_beyond_first_eight(self):
+        from src.scrapers.advanced_discogs import DiscogsAdvancedScraper
+
+        results = [
+            {"id": index + 1, "title": f"The Kills - Noise {index + 1}"}
+            for index in range(17)
+        ] + [{"id": 65346, "title": "The Kills - Midnight Boom"}]
+
+        albums = await DiscogsAdvancedScraper()._master_search_candidates(
+            object(),
+            results,
+            query="The Kills",
+            limit=50,
+        )
+
+        self.assertEqual(len(albums), 18)
+        self.assertEqual(albums[17].title, "Midnight Boom")
+        self.assertEqual(albums[17].url, "https://www.discogs.com/master/65346")
+
+    def test_discogs_html_rating_is_release_bound_or_omitted(self):
+        from src.scrapers.advanced_discogs import DiscogsAdvancedScraper
+
+        html = '<h1 class="title">Album</h1><a class="artist">Artist</a><div class="community_rating"><span class="score">4.45</span></div>'
+        album = DiscogsAdvancedScraper()._parse_release_page(
+            html,
+            "https://www.discogs.com/release/100-Artist-Album",
+        )
+
+        self.assertEqual(str(album.scores["discogs"]["release_id"]), "100")
+        self.assertEqual(album.scores["discogs"]["scope"], "release")
+
     async def test_discogs_master_search_prefers_main_release_within_earliest_official_year(self):
         from src.scrapers.advanced_discogs import DiscogsAdvancedScraper
 
@@ -1083,6 +1406,8 @@ class DiscogsParserTests(unittest.IsolatedAsyncioTestCase):
 
         album = DiscogsAdvancedScraper()._parse_api_response(
             {
+                "id": 1308403,
+                "master_id": 65346,
                 "title": "Midnight Boom",
                 "released": "2008-03-18",
                 "country": "US",
@@ -1114,6 +1439,10 @@ class DiscogsParserTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(album.duration, "4:42")
         self.assertEqual(album.scores["discogs"]["count"], 159)
         self.assertEqual(album.scores["discogs"]["have"], 2559)
+        self.assertEqual(album.scores["discogs"]["scope"], "release")
+        self.assertEqual(album.scores["discogs"]["release_id"], 1308403)
+        self.assertEqual(album.scores["discogs"]["master_id"], 65346)
+        self.assertEqual(album.scores["discogs"]["source_url"], "https://www.discogs.com/release/1308403")
         self.assertIn("The Kills", album.personnel["production"])
         self.assertIn("XXXCHANGE", album.personnel["production"])
         self.assertIn("Tom Elmhirst", album.personnel["mixing"])
@@ -1173,6 +1502,7 @@ class WikipediaSupplementTests(unittest.TestCase):
         self.assertIn({"chart": "Billboard 200", "position": "133"}, album.chart_positions)
         self.assertIn("third studio album", album.background)
         self.assertEqual(album.source_evidence[-1]["source"], "Wikipedia")
+        self.assertEqual(album.popularity["source_status"]["charts"]["status"], "present")
 
     def test_dbpedia_resource_supplement_parses_structured_album_facts(self):
         from src.scrapers.wikipedia import WikipediaAlbumSupplement

@@ -6,6 +6,17 @@ from pydantic_settings import BaseSettings
 
 load_dotenv()
 
+BASE_DIR = Path(__file__).parent.parent
+
+
+def resolve_data_dir(base_dir: Path = BASE_DIR) -> Path:
+    """Resolve DATA_DIR relative to the project root when it is not absolute."""
+    configured = os.getenv("DATA_DIR", "").strip()
+    if not configured:
+        return base_dir / "data"
+    candidate = Path(configured).expanduser()
+    return candidate if candidate.is_absolute() else (base_dir / candidate).resolve()
+
 
 class Settings(BaseSettings):
     """全局配置"""
@@ -18,8 +29,8 @@ class Settings(BaseSettings):
     proxy_url: str = os.getenv("PROXY_URL", "")
 
     # 路径配置
-    base_dir: Path = Path(__file__).parent.parent
-    data_dir: Path = base_dir / "data"
+    base_dir: Path = BASE_DIR
+    data_dir: Path = resolve_data_dir()
     raw_dir: Path = data_dir / "raw"
     taste_dir: Path = data_dir / "taste"
     episodes_dir: Path = data_dir / "episodes"

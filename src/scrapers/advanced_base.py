@@ -13,6 +13,7 @@ from loguru import logger
 from datetime import datetime
 from urllib.parse import urlparse
 from src.scrapers.scrapling_adapter import ScraplingClient, ScraplingRequestProfile, ScraplingFetchResult
+from src.utils.score_format import platform_score_text
 
 # ============================================================
 # 核心爬虫库选择策略
@@ -117,10 +118,8 @@ class AlbumMetadata:
         # 评分文本
         score_texts = []
         for platform, data in self.scores.items():
-            score = data.get("score", "N/A")
-            count = data.get("count", "")
-            count_text = f"（{count}条评分）" if count else ""
-            score_texts.append(f"{platform.upper()}：{score}{count_text}")
+            if str(platform).casefold() != "metacritic":
+                score_texts.append(platform_score_text(platform, data))
 
         # 代表曲目
         highlights = []
@@ -502,10 +501,8 @@ class DataExporter:
 
 """
         for platform, data in album.scores.items():
-            score = data.get("score", "N/A")
-            count = data.get("count", "")
-            count_text = f"（{count}条评分）" if count else ""
-            content += f"- **{platform.upper()}**: {score}{count_text}\n"
+            if str(platform).casefold() != "metacritic":
+                content += f"- {platform_score_text(platform, data)}\n"
 
         if album.chart_positions:
             content += "\n## 榜单成绩\n\n"

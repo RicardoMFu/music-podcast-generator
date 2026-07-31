@@ -28,7 +28,12 @@ class WikipediaAlbumSupplement:
 
     async def apply(self, album: AlbumMetadata) -> bool:
         """Fetch and apply a likely Wikipedia album page."""
+        source_status = album.popularity.setdefault("source_status", {})
         if not httpx or not album.title:
+            source_status["charts"] = {
+                "status": "unavailable",
+                "reason": "Wikipedia supplement runtime or album identity unavailable",
+            }
             return False
 
         headers = {
@@ -50,11 +55,21 @@ class WikipediaAlbumSupplement:
                         continue
                     response.raise_for_status()
                     if self.apply_html(album, response.text, str(response.url)):
+                        source_status["charts"] = {
+                            "status": "present" if album.chart_positions else "verified_none",
+                            "reason": "Wikipedia album page parsed",
+                            "url": str(response.url),
+                        }
                         return True
         except Exception as exc:
             logger.debug(f"[Wikipedia] supplement failed for {album.artist} - {album.title}: {exc}")
 
-        return await self.apply_dbpedia(album)
+        changed = await self.apply_dbpedia(album)
+        source_status["charts"] = {
+            "status": "present" if album.chart_positions else "unavailable",
+            "reason": "Wikipedia chart table unavailable; DBpedia fallback checked",
+        }
+        return changed
 
     async def apply_dbpedia(self, album: AlbumMetadata) -> bool:
         """Fallback to DBpedia's Wikipedia-derived structured mirror."""
@@ -202,6 +217,11 @@ class WikipediaAlbumSupplement:
         changed = self._apply_background(album, soup) or changed
         changed = self._apply_personnel(album, soup) or changed
         changed = self._apply_charts(album, soup) or changed
+        album.popularity.setdefault("source_status", {})["charts"] = {
+            "status": "present" if album.chart_positions else "verified_none",
+            "reason": "Wikipedia album page parsed",
+            "url": url,
+        }
 
         if changed:
             album.source_evidence.append({

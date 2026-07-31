@@ -32,6 +32,7 @@ except ImportError:
     HTTPX_AVAILABLE = False
 
 from src.scrapers.advanced_base import AlbumMetadata
+from src.generator.evidence_script import EvidenceBoundPodcastScriptGenerator
 from src.utils.score_format import platform_score_text, score_number, score_ratio
 
 
@@ -53,46 +54,9 @@ STYLE_MECHANICS = {
 }
 
 
-ANALYSIS_PROFILES = {
-    "the kills::midnight boom": {
-        "phase_claim": (
-            "这张专辑成立的关键，不是 Garage Rock、Indie Rock、Alternative Rock 三个标签之间互相切换，"
-            "而是 The Kills 把早期《Keep on Your Mean Side》《No Wow》里更松散的噪音蓝调骨架，"
-            "压缩进鼓机驱动、拍点更靠前、声场更干的舞曲朋克结构里。"
-        ),
-        "highlight": (
-            "《Midnight Boom》的口播重点可以直接落在“压缩后的车库摇滚”上：鼓机和手拍感把节奏网格推到最前，"
-            "Jamie Hince 的吉他不再只负责蓝调式 riff，而更像粗糙的刮擦纹理；Alison Mosshart 的人声保持近距离、冷处理和挑衅感。"
-            "所以它和 The White Stripes《Elephant》那种更现场、更肉身的鼓吉二人组能量不同，"
-            "《Midnight Boom》把相似的车库摇滚原料做得更机械、更时装化，也更适合用舞曲身体感来讲。"
-        ),
-        "track_comments": {
-            "u r a fever": (
-                "U.R.A. Fever 是开场入口：鼓机拍点短、硬、靠前，像把 garage rock 的现场鼓组压成一个机械循环；"
-                "人声贴近但不热情，带着冷处理的挑衅感，吉他则以刮擦和噪音边缘补充攻击性。"
-                "这首歌先告诉听众：这张专辑的粗粝不是松散的，而是被节奏网格钉住的。"
-            ),
-            "cheap and cheerful": (
-                "Cheap And Cheerful 是第二个重点：它把第一首的冷硬入口推到更流行、更锋利的位置，"
-                "副歌的重复感和更清楚的拍点让歌曲从车库摇滚姿态转向舞曲朋克的身体反应。"
-                "这里的推进不是旋律变复杂，而是编曲把节奏、口号式人声和吉他纹理压成更容易被记住的钩子。"
-            ),
-            "tape song": (
-                "Tape Song 负责段落变化：它不像前两首那样只把冲击力放在最前，"
-                "而是让鼓组、吉他纹理和段落层次逐步改变歌曲重心。"
-                "听感上，它把专辑从“好看的姿态”推进到“可分析的编曲策略”：重复本身在变化，音色层也在重新分配注意力。"
-            ),
-            "sour cherry": (
-                "Sour Cherry 可以作为后段的流行性证据：它把粗粝的车库质地和更直接的 chant 感合在一起，"
-                "说明 The Kills 在这张专辑里并不是削弱攻击性，而是把攻击性改造成更容易传播的节奏口号。"
-            ),
-        },
-        "comparison": (
-            "对照《Elephant》时可以强调：The White Stripes 依靠鼓和吉他的现场冲撞制造巨大空间，"
-            "The Kills 在《Midnight Boom》里反而把空间收窄，用鼓机、干燥混音和近距离人声制造压迫感。"
-        ),
-    }
-}
+# Kept only for the deprecated legacy class below. Active generation uses the
+# evidence-bound planner and never injects album-specific copy.
+ANALYSIS_PROFILES: Dict[str, Dict[str, Any]] = {}
 
 
 class EliteAlbumScraper:
@@ -183,6 +147,10 @@ class EliteAlbumScraper:
 
     def _parse_discogs_detail(self, data: dict, album: AlbumMetadata):
         """解析Discogs完整数据"""
+        release_id = data.get("id")
+        master_id = data.get("master_id")
+        if release_id:
+            album.url = f"https://www.discogs.com/release/{release_id}"
         # 基本信息
         album.title = data.get("title", album.title)
 
@@ -223,18 +191,33 @@ class EliteAlbumScraper:
             rating = community.get("rating", {})
             have_count = community.get("have", 0)
             want_count = community.get("want", 0)
-            if rating and rating.get("average"):
+            if rating and rating.get("average") and release_id:
                 album.scores["discogs"] = {
                     "score": round(rating.get("average", 0), 2),
                     "count": rating.get("count", 0) or 0,
                     "max": 5.0,
                     "have": have_count,
                     "want": want_count,
+                    "scope": "release",
+                    "release_id": release_id,
+                    "master_id": master_id,
+                    "source_url": album.url,
+                    "retrieved_at": album.scraped_at,
                 }
                 album.popularity.update({
                     "discogs_have": have_count,
                     "discogs_want": want_count,
+                    "discogs_primary_release_id": release_id,
+                    "discogs_master_id": master_id,
                 })
+                if album.url:
+                    album.source_evidence.append({
+                        "field": "release_detail",
+                        "source": "Discogs",
+                        "note": "release API detail",
+                        "location": f"具体发行版本 #{release_id} 的格式、曲目与版本评分",
+                        "url": album.url,
+                    })
 
         # 曲目列表
         tracklist = data.get("tracklist", [])
@@ -565,8 +548,8 @@ class EliteAlbumScraper:
             logger.debug(f"[AOTY] 采集失败: {e}")
 
 
-class ElitePodcastScriptGenerator:
-    """精英级播客脚本生成器 - 对标半自动实例口播质量"""
+class LegacyElitePodcastScriptGenerator:
+    """Deprecated pre-2026 deterministic template kept only for migration reads."""
 
     def __init__(self, profile: Optional[Dict[str, Any]] = None):
         default_profile = {
@@ -1324,6 +1307,10 @@ class ElitePodcastScriptGenerator:
 """
 
         return doc
+
+
+# The public API now points to the evidence-led, album-agnostic generator.
+ElitePodcastScriptGenerator = EvidenceBoundPodcastScriptGenerator
 
 
 # ============================================================

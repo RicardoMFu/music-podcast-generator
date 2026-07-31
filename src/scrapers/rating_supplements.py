@@ -215,6 +215,14 @@ class RYMCanonicalSupplement:
         url = self.release_url_for(album)
         if not url:
             return False
+        source_status = album.popularity.setdefault("source_status", {})
+        rym_status = {
+            "status": "unavailable",
+            "reason": "automated access blocked; canonical page retained for manual verification",
+            "url": url,
+        }
+        changed = source_status.get("rym") != rym_status
+        source_status["rym"] = rym_status
         album.popularity.setdefault("rym_primary_url", url)
         evidence = {
             "field": "rating",
@@ -225,8 +233,8 @@ class RYMCanonicalSupplement:
         }
         if evidence not in album.source_evidence:
             album.source_evidence.append(evidence)
-            return True
-        return False
+            changed = True
+        return changed
 
     def release_url_for(self, album: AlbumMetadata) -> str:
         artist_slug = self._rym_slug(album.artist)

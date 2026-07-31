@@ -6,6 +6,8 @@ from datetime import datetime
 import math
 import os
 import re
+import time
+import unicodedata
 from typing import Any, Callable, Dict, List, Optional
 
 from loguru import logger
@@ -16,6 +18,7 @@ from src.scrapers.curated_facts import CuratedAlbumFactSupplement
 from src.scrapers.rating_supplements import AOTYRatingSupplement, RYMCanonicalSupplement
 from src.scrapers.source_catalog import SCRAPE_SOURCE_KEYS, SOURCE_CATALOG, SourceProfile, source_label_to_key
 from src.scrapers.wikipedia import WikipediaAlbumSupplement
+from src.utils.score_format import score_payload_is_usable
 
 
 @dataclass
@@ -271,8 +274,7 @@ def _safe_int(value: Any, default: int = 0) -> int:
 def _score_platform_count(album: AlbumMetadata) -> int:
     return len([
         platform for platform, payload in (album.scores or {}).items()
-        if str(platform).lower() != "metacritic"
-        and payload.get("score") not in {"", None, 0}
+        if score_payload_is_usable(platform, payload)
     ])
 
 
@@ -349,25 +351,77 @@ def album_generation_readiness_score(album: AlbumMetadata) -> float:
 
 def normalize_query_text(text: str) -> str:
     """统一搜索文本，避免大小写、符号和多空格影响相关度。"""
-    value = (text or "").lower().replace("　", " ")
+    value = unicodedata.normalize("NFKC", text or "").casefold().replace("　", " ")
     value = re.sub(r"['’‘`]", "", value)
-    value = re.sub(r"[\u2010-\u2015_/|:：,，.。'\"“”‘’()\[\]{}]+", " ", value)
+    value = re.sub(r"[-\u2010-\u2015_/|:：,，.。'\"“”‘’()\[\]{}]+", " ", value)
     value = re.sub(r"\s+", " ", value).strip()
     return value
 
 
+def compact_query_text(text: str) -> str:
+    """Build a case-insensitive identity key that ignores spaces and symbols."""
+    value = unicodedata.normalize("NFKC", text or "").casefold()
+    return "".join(char for char in value if char.isalnum())
+
+
 def parse_album_query(search: str) -> Dict[str, str]:
-    """识别常见的 Artist - Album 精确检索格式。"""
-    raw = (search or "").strip()
-    for separator in [" - ", " – ", " — ", "：", ":"]:
+    """识别常见 Artist-Album 格式，允许分隔符两侧没有空格。"""
+    raw = unicodedata.normalize("NFKC", search or "").strip()
+    dash_characters = "-‐‑‒–—―−"
+
+    def payload(left: str, right: str) -> Dict[str, str]:
+        return {
+            "artist": normalize_query_text(left),
+            "title": normalize_query_text(right),
+            "query": normalize_query_text(raw),
+            "artist_display": left.strip(),
+            "title_display": right.strip(),
+        }
+
+    # Whitespace-delimited separators are unambiguous, including artist names
+    # that contain their own hyphen (for example Jay-Z - The Blueprint).
+    for separator in [f" {char} " for char in dash_characters] + [" ： ", " : "]:
         if separator in raw:
             left, right = raw.split(separator, 1)
-            return {
-                "artist": normalize_query_text(left),
-                "title": normalize_query_text(right),
-                "query": normalize_query_text(raw),
-            }
-    return {"artist": "", "title": "", "query": normalize_query_text(raw)}
+            if compact_query_text(left) and compact_query_text(right):
+                return payload(left, right)
+
+    # Prefer the last compact dash. This preserves artist punctuation in
+    # Jay-Z-TheBlueprint and keeps the numeric album title intact in
+    # Jay-Z-4:44. NFKC already folds full-width ASCII punctuation.
+    dash_matches = list(re.finditer(f"[{re.escape(dash_characters)}]", raw))
+    if dash_matches:
+        boundary = dash_matches[-1]
+        left, right = raw[:boundary.start()], raw[boundary.end():]
+        left = left.strip()
+        right = right.strip()
+        left_key = compact_query_text(left)
+        right_key = compact_query_text(right)
+        short_title_is_plausible = bool(
+            len(right_key) >= 2
+            or re.search(r"\s|/", left)
+            or len(left_key) >= 4
+            or any(char.isdigit() for char in left_key + right_key)
+        )
+        if left_key and right_key and short_title_is_plausible:
+            return payload(left, right)
+
+    # A colon is a delimiter only when it is not a time/number separator.
+    # Dash parsing intentionally runs first so titles such as 4:44 and
+    # "Soul Mining: Expanded Edition" stay on the title side.
+    colon = re.search(r"(?<!\d)[:：](?!\d)", raw)
+    if colon:
+        left, right = raw[:colon.start()].strip(), raw[colon.end():].strip()
+        if compact_query_text(left) and compact_query_text(right):
+            return payload(left, right)
+
+    return {
+        "artist": "",
+        "title": "",
+        "query": normalize_query_text(raw),
+        "artist_display": "",
+        "title_display": "",
+    }
 
 
 def _token_overlap_score(query: str, candidate: str, weight: float) -> float:
@@ -387,8 +441,30 @@ def _album_matches_precise_query(album: AlbumMetadata, search: str) -> bool:
     artist = normalize_query_text(album.artist)
     if not title or not artist:
         return False
-    artist_match = artist == parsed["artist"] or parsed["artist"] in artist or artist in parsed["artist"]
-    return artist_match and title == parsed["title"]
+    artist_match = (
+        artist == parsed["artist"]
+        or compact_query_text(artist) == compact_query_text(parsed["artist"])
+    )
+    title_match = (
+        title == parsed["title"]
+        or compact_query_text(title) == compact_query_text(parsed["title"])
+    )
+    return artist_match and title_match
+
+
+def _album_matches_query_identity(album: AlbumMetadata, search: str) -> bool:
+    """Match an album identity even when a title word lost its internal space."""
+    parsed = parse_album_query(search)
+    if parsed["artist"] and parsed["title"]:
+        # Once artist/title boundaries are known, never fall back to a joined
+        # key: `Jay / Z The Blueprint` must not equal `Jay-Z / The Blueprint`.
+        return _album_matches_precise_query(album, search)
+    query_key = compact_query_text(search)
+    artist_key = compact_query_text(album.artist)
+    title_key = compact_query_text(album.title)
+    if not query_key or not artist_key or not title_key:
+        return False
+    return query_key in {f"{artist_key}{title_key}", f"{title_key}{artist_key}"}
 
 
 def canonicalize_precise_search_albums(
@@ -410,13 +486,25 @@ def canonicalize_precise_search_albums(
     if not (parsed["artist"] and parsed["title"]):
         return albums
     artist_title = f"{parsed['artist']} {parsed['title']}".strip()
-    display_title = (search.split(" - ", 1)[1] if " - " in search else parsed["title"]).strip()
+    display_title = (parsed.get("title_display") or parsed["title"]).strip()
     for album in albums:
-        title = normalize_query_text(album.title)
+        raw_title = str(album.title or "").strip()
+        raw_artist = str(album.artist or "").strip()
+        title = normalize_query_text(raw_title)
         artist = normalize_query_text(album.artist)
-        artist_match = artist == parsed["artist"] or parsed["artist"] in artist or artist in parsed["artist"]
-        if artist_match and title == artist_title:
-            album.title = display_title
+        artist_match = compact_query_text(artist) == compact_query_text(parsed["artist"])
+        if artist_match and compact_query_text(title) == compact_query_text(artist_title):
+            # Prefer the source's original casing and word boundaries. Compact
+            # user input such as `the kills-midnightboom` is an identity hint,
+            # not canonical display metadata.
+            remainder = ""
+            if raw_artist and raw_title.casefold().startswith(raw_artist.casefold()):
+                remainder = raw_title[len(raw_artist):].lstrip(" -–—:：")
+            album.title = (
+                remainder
+                if remainder and compact_query_text(remainder) == compact_query_text(parsed["title"])
+                else display_title
+            )
     return albums
 
 
@@ -430,11 +518,18 @@ def album_search_relevance(album: AlbumMetadata, search: str = "", genre: str = 
     if not query["query"] and not genre:
         return 50.0
 
+    if search and _album_matches_query_identity(album, search):
+        return 100.0
+
     score = 0.0
     if query["title"]:
-        if title == query["title"]:
+        if title == query["title"] or compact_query_text(title) == compact_query_text(query["title"]):
             score += 55
-        elif query["title"] and (query["title"] in title or title in query["title"]):
+        elif query["title"] and (
+            query["title"] in title
+            or title in query["title"]
+            or compact_query_text(query["title"]) in compact_query_text(title)
+        ):
             score += 42
     elif query["query"]:
         if title == query["query"]:
@@ -443,7 +538,7 @@ def album_search_relevance(album: AlbumMetadata, search: str = "", genre: str = 
             score += 42
 
     if query["artist"]:
-        if artist == query["artist"]:
+        if artist == query["artist"] or compact_query_text(artist) == compact_query_text(query["artist"]):
             score += 35
         elif query["artist"] and (query["artist"] in artist or artist in query["artist"]):
             score += 26
@@ -469,7 +564,7 @@ def album_completeness_score(album: AlbumMetadata) -> float:
         score += 10
     if album.genres or album.styles:
         score += 10
-    if album.scores:
+    if _score_platform_count(album):
         score += 14
     if album.tracks:
         score += 18
@@ -535,7 +630,7 @@ def album_market_trend_score(album: AlbumMetadata) -> tuple[float, List[str]]:
     discogs_have = 0
     discogs_want = 0
     for platform, data in (album.scores or {}).items():
-        if str(platform).lower() == "metacritic":
+        if not score_payload_is_usable(platform, data):
             continue
         count = _safe_int(data.get("count"), 0)
         have = _safe_int(data.get("have"), 0)
@@ -621,7 +716,7 @@ def album_score_profile(album: AlbumMetadata) -> Dict[str, Any]:
     platform_count = 0
 
     for platform, data in (album.scores or {}).items():
-        if str(platform).lower() == "metacritic":
+        if not score_payload_is_usable(platform, data):
             continue
         score = _safe_float(data.get("score"), 0)
         max_score = _safe_float(data.get("max"), 5.0 if platform.lower() in {"rym", "discogs"} else 10.0)
@@ -791,11 +886,9 @@ def filter_precise_search_results(
     should not leave unrelated release groups in the UI because those candidates
     look actionable but cannot support a complete podcast dossier.
     """
-    if mode != "搜索专辑" or not search or len(albums) <= 1:
+    if mode != "搜索专辑" or not search or not albums:
         return albums
     parsed = parse_album_query(search)
-    if not (parsed["artist"] and parsed["title"]):
-        return albums
     ranked = sorted(
         albums,
         key=lambda item: item.popularity.get("relevance_score", album_search_relevance(item, search=search)),
@@ -803,10 +896,53 @@ def filter_precise_search_results(
     )
     filtered = [
         album for album in ranked
-        if _album_matches_precise_query(album, search)
+        if _album_matches_query_identity(album, search)
         and float(album.popularity.get("relevance_score", album_search_relevance(album, search=search)) or 0) >= minimum_relevance
     ]
-    return filtered or ranked[:1]
+    if filtered:
+        return filtered
+    if parsed["artist"] and parsed["title"]:
+        return []
+    return albums
+
+
+EXACT_SEARCH_RECALL_LIMIT = 50
+
+
+def _candidate_title_may_match_after_detail(album: AlbumMetadata, search: str) -> bool:
+    """Allow one editorial result with unknown artist to reach its detail page."""
+    parsed = parse_album_query(search)
+    title_key = compact_query_text(parsed.get("title", ""))
+    candidate_key = compact_query_text(album.title)
+    if not title_key or not candidate_key:
+        return False
+    return title_key in candidate_key
+
+
+def _prepare_precise_candidates_before_details(
+    albums: List[AlbumMetadata],
+    *,
+    mode: str,
+    search: str,
+) -> tuple[List[AlbumMetadata], bool]:
+    """Filter identity before expensive detail and supplement requests."""
+    if mode != "搜索专辑" or not search:
+        return albums, False
+
+    albums = canonicalize_precise_search_albums(albums, mode=mode, search=search)
+    albums = apply_market_trend_signals(albums, search=search, mode=mode)
+    exact = [album for album in albums if _album_matches_query_identity(album, search)]
+    if exact:
+        return sort_albums(exact, "搜索匹配度")[:1], True
+
+    parsed = parse_album_query(search)
+    if parsed["artist"] and parsed["title"]:
+        uncertain = [album for album in albums if _candidate_title_may_match_after_detail(album, search)]
+        if uncertain:
+            return sort_albums(uncertain, "搜索匹配度")[:1], False
+        return [], False
+
+    return albums, False
 
 
 def coerce_album_metadata(album: Any, source: str = "") -> AlbumMetadata:
@@ -831,8 +967,8 @@ def coerce_album_metadata(album: Any, source: str = "") -> AlbumMetadata:
 
 def album_identity_key(album: AlbumMetadata) -> str:
     """用于跨来源合并同一张专辑。"""
-    title = normalize_query_text(album.title)
-    artist = normalize_query_text(album.artist)
+    title = compact_query_text(album.title)
+    artist = compact_query_text(album.artist)
     if title and artist:
         return f"{artist}::{title}"
     return title or artist or repr(album)
@@ -865,6 +1001,12 @@ def merge_album_metadata(base: AlbumMetadata, detail: Optional[AlbumMetadata]) -
     for field_name in scalar_fields:
         if _is_blank(getattr(base, field_name)) and not _is_blank(getattr(detail, field_name)):
             setattr(base, field_name, getattr(detail, field_name))
+    if (
+        "/master/" in str(base.url or "")
+        and "/release/" in str(detail.url or "")
+        and "discogs" in {str(base.source or "").casefold(), str(detail.source or "").casefold()}
+    ):
+        base.url = detail.url
 
     for field_name in ["format_types", "genres", "styles", "chart_positions", "reviews"]:
         base_value = getattr(base, field_name)
@@ -882,11 +1024,29 @@ def merge_album_metadata(base: AlbumMetadata, detail: Optional[AlbumMetadata]) -
         base.track_count = base.track_count or len(base.tracks)
 
     for platform, value in detail.scores.items():
-        if platform not in base.scores or _score_payload_is_better(value, base.scores[platform]):
+        if platform == "discogs":
+            base.scores[platform] = _merge_discogs_release_score(base, base.scores.get(platform, {}), value)
+        elif platform not in base.scores or _score_payload_is_better(value, base.scores[platform]):
             base.scores[platform] = value
 
     if getattr(detail, "popularity", None):
         base.popularity = {**(base.popularity or {}), **detail.popularity}
+
+    # Discogs URL, score and primary-release metadata form one identity. Keep
+    # them synchronized after every merge instead of allowing popularity from
+    # another version to overwrite the selected release silently.
+    discogs_score = dict((base.scores or {}).get("discogs") or {})
+    selected_release = discogs_score.get("release_id") or _release_id_from_url(base.url)
+    if selected_release:
+        discogs_score.update({
+            "scope": "release",
+            "release_id": selected_release,
+            "source_url": f"https://www.discogs.com/release/{selected_release}",
+        })
+        base.scores["discogs"] = discogs_score
+        base.popularity["discogs_primary_release_id"] = selected_release
+        if discogs_score.get("master_id"):
+            base.popularity["discogs_master_id"] = discogs_score["master_id"]
 
     if getattr(detail, "source_evidence", None):
         base.source_evidence = _unique_extend(base.source_evidence, detail.source_evidence)
@@ -927,6 +1087,58 @@ def _score_payload_is_better(candidate: Dict[str, Any], current: Dict[str, Any])
     return (candidate_count, candidate_have, candidate_fields) > (current_count, current_have, current_fields)
 
 
+def _release_id_from_url(value: Any) -> str:
+    match = re.search(r"/release/(\d+)", str(value or ""))
+    return match.group(1) if match else ""
+
+
+def _merge_discogs_release_score(
+    base: AlbumMetadata,
+    current: Dict[str, Any],
+    candidate: Dict[str, Any],
+) -> Dict[str, Any]:
+    """Keep one Discogs release rating bound to the album's selected release."""
+    current_id = str(current.get("release_id") or "")
+    candidate_id = str(candidate.get("release_id") or "")
+    selected_id = str(
+        _release_id_from_url(base.url)
+        or (base.popularity or {}).get("discogs_primary_release_id")
+        or current_id
+        or ""
+    )
+
+    def bind(payload: Dict[str, Any], release_id: str) -> Dict[str, Any]:
+        value = dict(payload or {})
+        if release_id:
+            bound_id: Any = int(release_id) if str(release_id).isdigit() else release_id
+            value.update({
+                "scope": "release",
+                "release_id": bound_id,
+                "source_url": f"https://www.discogs.com/release/{release_id}",
+            })
+        return value
+
+    if current_id and candidate_id:
+        if current_id == candidate_id:
+            chosen = candidate if _score_payload_is_better(candidate, current) else current
+            return bind(chosen, current_id)
+        if selected_id == candidate_id:
+            return bind(candidate, candidate_id)
+        return bind(current, current_id)
+
+    # Never let a richer but unbound score replace a release-bound payload.
+    if current_id and not candidate_id:
+        return bind(current, current_id)
+
+    if candidate_id:
+        if selected_id and selected_id != candidate_id:
+            return bind(current, selected_id)
+        return bind(candidate, candidate_id)
+
+    chosen = candidate if _score_payload_is_better(candidate, current) else current
+    return bind(chosen, selected_id)
+
+
 def _should_replace_title(base_title: Any, detail_title: Any) -> bool:
     if _is_blank(detail_title):
         return False
@@ -936,6 +1148,12 @@ def _should_replace_title(base_title: Any, detail_title: Any) -> bool:
     detail_norm = normalize_query_text(str(detail_title))
     if not base_norm or not detail_norm or base_norm == detail_norm:
         return False
+    if compact_query_text(base_norm) == compact_query_text(detail_norm):
+        base_words = len(base_norm.split())
+        detail_words = len(detail_norm.split())
+        return detail_words > base_words or (
+            str(base_title).islower() and not str(detail_title).islower()
+        )
     if re.match(r"^\d+\s+", str(base_title or "")) and detail_norm in base_norm:
         return True
     if base_norm.endswith(detail_norm) and len(base_norm) - len(detail_norm) <= 8:
@@ -1035,8 +1253,6 @@ async def enrich_album_details(
     for idx, album in enumerate(albums[:max_details]):
         if not album.url:
             continue
-        if getattr(scraper, "name", "") == "discogs" and "/master/" in album.url:
-            continue
         try:
             detail = await scraper.scrape_album(album.url)
             if detail:
@@ -1112,13 +1328,13 @@ def build_collection_summary(
     score_platforms = sorted({
         platform
         for album in albums
-        for platform in album.scores
-        if str(platform).lower() != "metacritic"
+        for platform, payload in album.scores.items()
+        if score_payload_is_usable(platform, payload)
     })
     with_scores = sum(
         1
         for album in albums
-        if any(str(platform).lower() != "metacritic" for platform in album.scores)
+        if any(score_payload_is_usable(platform, payload) for platform, payload in album.scores.items())
     )
     with_tracks = sum(1 for album in albums if album.tracks)
     with_label = sum(1 for album in albums if not _is_blank(album.label))
@@ -1244,12 +1460,25 @@ async def fetch_albums(
     scraper_factory: Optional[Callable[[str, str], Any]] = None,
 ) -> ScrapeResult:
     """执行一次普通采集任务，返回专辑列表和摘要。"""
+    started_at = time.perf_counter()
     source_key = normalize_source(source)
     normalized_engine = normalize_engine(engine)
     factory = scraper_factory or create_scraper
     errors: List[str] = []
     albums: List[AlbumMetadata] = []
     detail_enriched = 0
+    scraper: Any = None
+    parsed_query = parse_album_query(search)
+    precise_search = bool(
+        mode == "搜索专辑"
+        and search
+        and parsed_query["artist"]
+        and parsed_query["title"]
+    )
+    recall_limit = EXACT_SEARCH_RECALL_LIMIT if precise_search else max(1, int(limit))
+    primary_candidate_count = 0
+    recovery_candidate_count = 0
+    recovery_used = False
 
     try:
         if source_key == "musicbrainz":
@@ -1257,23 +1486,28 @@ async def fetch_albums(
             if mode == "按流派搜索" and genre:
                 raw_results = await scraper.search_by_genre(genre, limit)
             elif mode == "搜索专辑" and search:
-                raw_results = await scraper.search_album(search, limit)
+                raw_results = await scraper.search_album(search, recall_limit)
             else:
                 raw_results = await scraper.get_recent_releases(limit)
-            albums = [coerce_album_metadata(item, "musicbrainz") for item in raw_results[:limit]]
-            if resolve_details:
-                albums, detail_enriched, detail_errors = await enrich_album_details(
-                    scraper,
-                    albums,
-                    max_details=max_details,
-                )
-                errors.extend(detail_errors)
+            albums = [coerce_album_metadata(item, "musicbrainz") for item in raw_results[:recall_limit]]
+            primary_candidate_count = len(albums)
+            if precise_search and not any(_album_matches_query_identity(album, search) for album in albums):
+                recovery_used = True
+                recovery_query = parsed_query.get("artist_display") or parsed_query["artist"]
+                recovery_results = await scraper.search_album(recovery_query, EXACT_SEARCH_RECALL_LIMIT)
+                recovered = [
+                    coerce_album_metadata(item, "musicbrainz")
+                    for item in recovery_results[:EXACT_SEARCH_RECALL_LIMIT]
+                ]
+                recovery_candidate_count = len(recovered)
+                albums.extend(recovered)
         elif (
             source_key == "rym"
             and normalized_engine not in {"playwright", "scrapling_stealth"}
             and os.getenv("RYM_DIRECT", "").lower() not in {"1", "true", "yes"}
         ):
             albums = fallback_albums(source_key, mode, genre, search, limit)
+            primary_candidate_count = len(albums)
             errors.append("RYM direct path is disabled by default because this environment receives Cloudflare 403; using labeled local fallback.")
         else:
             scraper = factory(source_key, normalized_engine)
@@ -1283,32 +1517,65 @@ async def fetch_albums(
                 else:
                     albums = await scraper.search(genre, limit)
             elif mode == "搜索专辑" and search:
-                albums = await scraper.search(search, limit)
+                albums = await scraper.search(search, recall_limit)
             elif source_key == "pitchfork" and hasattr(scraper, "get_best_new_albums"):
                 albums = await scraper.get_best_new_albums(limit)
             else:
                 albums = await scraper.get_top_albums(limit)
 
-            albums = [coerce_album_metadata(item, source_key) for item in albums[:limit]]
-            if resolve_details:
-                albums, detail_enriched, detail_errors = await enrich_album_details(
-                    scraper,
-                    albums,
-                    max_details=max_details,
-                )
-                errors.extend(detail_errors)
+            albums = [coerce_album_metadata(item, source_key) for item in albums[:recall_limit]]
+            primary_candidate_count = len(albums)
+            if precise_search and not any(_album_matches_query_identity(album, search) for album in albums):
+                recovery_used = True
+                recovery_query = parsed_query.get("artist_display") or parsed_query["artist"]
+                recovery_results = await scraper.search(recovery_query, EXACT_SEARCH_RECALL_LIMIT)
+                recovered = [
+                    coerce_album_metadata(item, source_key)
+                    for item in recovery_results[:EXACT_SEARCH_RECALL_LIMIT]
+                ]
+                recovery_candidate_count = len(recovered)
+                albums.extend(recovered)
+
+        if precise_search:
+            albums, _ = _prepare_precise_candidates_before_details(
+                albums,
+                mode=mode,
+                search=search,
+            )
+
+        if resolve_details and scraper is not None and albums:
+            albums, detail_enriched, detail_errors = await enrich_album_details(
+                scraper,
+                albums,
+                max_details=max_details,
+            )
+            errors.extend(detail_errors)
+
+        if precise_search and albums:
+            albums = canonicalize_precise_search_albums(albums, mode=mode, search=search)
+            albums = apply_market_trend_signals(albums, search=search, genre=genre, mode=mode)
+            albums = [album for album in albums if _album_matches_query_identity(album, search)][:1]
+        elif albums:
+            albums = apply_market_trend_signals(albums, search=search, genre=genre, mode=mode)[:limit]
     except Exception as exc:
         logger.error(f"[ScraperService] 采集失败: {exc}")
         errors.append(str(exc))
 
-    if not albums and source_key == "rym":
+    # A generic fallback may keep browse/genre flows usable, but it must never
+    # re-enter after an exact identity filter has rejected every candidate.
+    # Returning a known-different album is worse than an explicit unavailable
+    # result because downstream generation could bind facts to the wrong work.
+    if not albums and source_key == "rym" and not precise_search:
         fallback = fallback_albums(source_key, mode, genre, search, limit)
         if fallback:
             errors.append(f"{source_key.title()} direct path returned no albums; using labeled local fallback.")
             albums = fallback
 
-    if albums:
-        albums = apply_market_trend_signals(albums, search=search, genre=genre, mode=mode)[:limit]
+    if precise_search and not albums:
+        errors.append(
+            f"No exact album identity matched {parsed_query.get('artist_display') or parsed_query['artist']} - "
+            f"{parsed_query.get('title_display') or parsed_query['title']} at {source_key}; skipped expensive noise enrichment."
+        )
 
     summary = build_collection_summary(
         albums,
@@ -1316,6 +1583,18 @@ async def fetch_albums(
         normalized_engine=normalized_engine,
         errors=errors,
     )
+    summary["search_diagnostics"] = {
+        "query_raw": search,
+        "query_normalized": normalize_query_text(search),
+        "query_compact": compact_query_text(search),
+        "precise_search": precise_search,
+        "recall_limit": recall_limit,
+        "primary_candidate_count": primary_candidate_count,
+        "recovery_used": recovery_used,
+        "recovery_candidate_count": recovery_candidate_count,
+        "target_found": bool(albums and any(_album_matches_query_identity(album, search) for album in albums)) if search else False,
+        "elapsed_seconds": round(time.perf_counter() - started_at, 3),
+    }
     return ScrapeResult(albums=albums, summary=summary, errors=errors)
 
 
@@ -1510,6 +1789,7 @@ async def fetch_album_research(
     completion_profile: str = "complete",
 ) -> ScrapeResult:
     """多源采集入口：结构化来源负责抓取，外部来源负责证据索引。"""
+    research_started_at = time.perf_counter()
     requested_source_keys = _dedupe_sources(sources or [])
     source_keys = list(requested_source_keys)
     normalized_engine = normalize_engine(engine)
@@ -1535,6 +1815,7 @@ async def fetch_album_research(
     errors: List[str] = []
     all_albums: List[AlbumMetadata] = []
     detail_enriched = 0
+    source_diagnostics: List[Dict[str, Any]] = []
     effective_resolve_details = resolve_details or complete_dossier
     if complete_dossier:
         detail_cap = 3 if completion_profile == "balanced" else 5
@@ -1557,6 +1838,13 @@ async def fetch_album_research(
         all_albums.extend(result.albums)
         errors.extend([f"{key}: {error}" for error in result.errors])
         detail_enriched += int(result.summary.get("detail_enriched", 0) or 0)
+        source_diagnostics.append({
+            "source": key,
+            "album_count": len(result.albums),
+            "detail_enriched": int(result.summary.get("detail_enriched", 0) or 0),
+            "error_count": len(result.errors),
+            **(result.summary.get("search_diagnostics") or {}),
+        })
 
     if (
         complete_dossier
@@ -1641,4 +1929,11 @@ async def fetch_album_research(
         research_only_sources=research_keys,
         completion_profile=completion_profile if complete_dossier else "",
     )
+    summary.update({
+        "query_raw": search,
+        "query_normalized": normalize_query_text(search),
+        "query_compact": compact_query_text(search),
+        "source_diagnostics": source_diagnostics,
+        "elapsed_seconds": round(time.perf_counter() - research_started_at, 3),
+    })
     return ScrapeResult(albums=all_albums, summary=summary, errors=errors)

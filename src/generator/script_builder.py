@@ -1,6 +1,9 @@
 """Podcast script generation shared by Streamlit UI and tests."""
 from typing import Any, Dict, List, Optional
 
+from src.generator.script_quality import assess_script_quality
+from src.generator.style_corpus import rewrite_ai_phrases
+from src.utils.score_format import discogs_score_is_release_bound
 from src.scrapers.advanced_base import AlbumMetadata
 from src.scrapers.elite_scraper import ElitePodcastScriptGenerator
 
@@ -81,48 +84,95 @@ def generate_topic_script(
     selected_album: Optional[AlbumMetadata] = None,
 ) -> str:
     """Generate a podcast script without empty placeholder sections."""
-    profile = profile or {}
+    profile = dict(profile or {})
 
     if selected_album:
-        script = ElitePodcastScriptGenerator(profile=profile).generate_script_format(selected_album, topic)
-        if instructions.strip():
-            supplement = f"""## 🧭 主播补充指令
+        episode_focus = ""
+        fact_limits = ""
+        for line in instructions.splitlines():
+            value = line.strip()
+            if value.startswith("本期切入角度："):
+                episode_focus = value.split("：", 1)[1].strip()
+            elif value.startswith("事实边界："):
+                fact_limits = value.split("：", 1)[1].strip()
+            elif value and any(token in value for token in ["不要", "禁用", "事实", "来源", "资料边界"]):
+                fact_limits = value
+            elif value and not episode_focus:
+                episode_focus = value
+        profile.update({
+            "episode_style": style,
+            "episode_focus": episode_focus,
+            "fact_limits": fact_limits,
+        })
+        return ElitePodcastScriptGenerator(profile=profile).generate_script_format(selected_album, topic)
 
-{instructions.strip()}
-
----
-
-"""
-            script = script.replace("## 🎤 结尾", supplement + "## 🎤 结尾", 1)
-        return script
-
-    return _generic_deep_section(topic, style, instructions, profile)
+    return rewrite_ai_phrases(_generic_deep_section(topic, style, instructions, profile))
 
 
 def validate_script_against_album(script: str, album: Optional[AlbumMetadata] = None) -> Dict[str, Any]:
-    """检查生成稿是否存在占位符，以及是否保留资料边界。"""
+    """检查占位符、来源状态、重复、长句与机械 AI 句式。"""
     script = script or ""
     blocked_hits: List[str] = [fragment for fragment in BLOCKED_SCRIPT_FRAGMENTS if fragment in script]
     missing_required: List[str] = []
+    review_warnings: List[str] = []
+    # The editor lets users rename or remove the heading. Treat every
+    # album-bound artifact as spoken prose unless it is the structured brief.
+    spoken_manuscript = bool(album) and not script.lstrip().startswith("专辑简介：")
+    evidence_backed = bool(
+        album
+        and (
+            album.source_evidence
+            or (
+                str(album.source or "").strip()
+                and "fallback" not in str(album.source or "").casefold()
+                and str(album.source or "").casefold() != "research-task"
+            )
+        )
+    )
 
     if album:
         if album.title and album.title not in script:
             missing_required.append("album_title")
         if album.artist and album.artist not in script:
             missing_required.append("album_artist")
-        has_script_source_boundary = "资料依据" in script and "信息源边界" in script
-        has_shownotes_references = "参考链接" in script and "评分参考" in script
-        if not (has_script_source_boundary or has_shownotes_references):
-            missing_required.append("source_evidence")
-        if not (has_script_source_boundary or has_shownotes_references):
-            missing_required.append("source_boundary")
+        source_status = (album.popularity or {}).get("source_status", {}) or {}
+        if source_status.get("rym", {}).get("status") == "unavailable" and "rym" not in (album.scores or {}):
+            review_warnings.append("rym_rating_unavailable")
+        discogs_score = (album.scores or {}).get("discogs") or {}
+        if discogs_score.get("score") not in {None, "", 0} and not discogs_score_is_release_bound(discogs_score):
+            review_warnings.append("discogs_score_unbound")
+        if not album.chart_positions:
+            review_warnings.append("charts_unverified")
+        track_notes_present = any(
+            isinstance(track, dict) and str(track.get("note") or "").strip()
+            for track in album.tracks
+        )
+        if spoken_manuscript and not track_notes_present:
+            review_warnings.append("track_analysis_evidence_missing")
+        if spoken_manuscript and not (album.background or album.reviews or track_notes_present):
+            review_warnings.append("analysis_evidence_missing")
+        if spoken_manuscript and not evidence_backed:
+            review_warnings.append("source_evidence_missing")
 
-    status = "pass" if not blocked_hits and not missing_required else "fail"
-    return {
+    quality = assess_script_quality(script)
+    hard_fail = bool(blocked_hits or missing_required or quality["status"] != "pass")
+    status = "fail" if hard_fail else "review" if review_warnings else "pass"
+    report = {
         "status": status,
         "placeholder_count": len(blocked_hits),
         "blocked_fragments": blocked_hits,
         "missing_required": missing_required,
-        "source_bound": ("资料依据" in script and "信息源边界" in script) or ("参考链接" in script and "评分参考" in script),
+        "review_warnings": review_warnings,
+        "source_bound": evidence_backed or ("参考链接" in script and "评分参考" in script),
+        "evidence_backed": evidence_backed,
         "character_count": len(script),
+        "quality": quality,
     }
+    report.update({
+        "quality_score": quality["quality_score"],
+        "duplicate_count": quality.get("duplicate_occurrence_count", len(quality["duplicate_sentences"])) + len(quality["near_duplicate_pairs"]),
+        "banned_pattern_hits": quality["banned_pattern_hits"],
+        "max_section_similarity": quality["max_section_similarity"],
+        "sentence_length_p95": quality["sentence_length_p95"],
+    })
+    return report

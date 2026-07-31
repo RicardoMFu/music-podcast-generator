@@ -15,7 +15,12 @@ from typing import Union, List, Optional
 from html import escape
 import streamlit as st
 
-from src.utils.score_format import platform_score_text, score_number
+from src.utils.score_format import (
+    discogs_score_is_release_bound,
+    platform_score_text,
+    score_number,
+    score_payload_is_usable,
+)
 
 
 THEME_CSS = """
@@ -447,10 +452,87 @@ footer {
     color: var(--prts-accent-warning) !important;
 }
 
-.stSlider [data-baseweb="slider"] [role="slider"] {
+.stSlider [data-baseweb="slider"] [role="slider"],
+[data-testid="stSlider"]
+[role="group"] > [data-rac][data-orientation="horizontal"] > [data-rac] {
     background: var(--prts-accent-warning) !important;
     border: 2px solid var(--prts-surface-0) !important;
     box-shadow: 0 0 10px rgba(255, 197, 61, 0.45) !important;
+}
+
+/*
+ * Streamlit 1.59+ uses a React Aria slider whose whole track captures touch
+ * gestures. On coarse pointers the page must keep vertical scrolling, while
+ * the thumb remains the only place that can start a value change.
+ */
+@media (hover: none) and (pointer: coarse) {
+    [data-testid="stSlider"]
+    [role="group"][data-rac][data-orientation="horizontal"] {
+        pointer-events: none !important;
+        touch-action: pan-y !important;
+    }
+
+    [data-testid="stSlider"]
+    [role="group"] > [data-rac][data-orientation="horizontal"] {
+        pointer-events: none !important;
+        touch-action: pan-y !important;
+    }
+
+    [data-testid="stSlider"]
+    [role="group"] > [data-rac][data-orientation="horizontal"] > [data-rac] {
+        pointer-events: auto !important;
+        touch-action: pan-y !important;
+        position: relative;
+        z-index: 2;
+    }
+
+    /* React Aria keeps a visually hidden range input inside the thumb. Its
+       default layout box can extend far beyond the visible circle; pin a
+       44px accessible hit target to the thumb so dragging still works without
+       turning the rest of the track into an accidental control. */
+    [data-testid="stSlider"]
+    [role="group"] > [data-rac][data-orientation="horizontal"] > [data-rac]
+    input[type="range"] {
+        pointer-events: auto !important;
+        touch-action: pan-y !important;
+        position: absolute !important;
+        left: 50% !important;
+        top: 50% !important;
+        width: 44px !important;
+        height: 44px !important;
+        margin: 0 !important;
+        transform: translate(-50%, -50%) !important;
+        opacity: 0 !important;
+        clip: auto !important;
+        clip-path: none !important;
+    }
+
+    [data-testid="stSlider"]
+    [role="group"] > [data-rac][data-orientation="horizontal"] > [data-rac]::before {
+        content: "";
+        position: absolute;
+        inset: -16px;
+        border-radius: 50%;
+        background: transparent;
+    }
+
+    /* Compatibility with older BaseWeb-backed Streamlit sliders. */
+    [data-testid="stSlider"] [data-baseweb="slider"] {
+        pointer-events: none !important;
+        touch-action: pan-y !important;
+    }
+
+    [data-testid="stSlider"] [data-baseweb="slider"] [role="slider"] {
+        pointer-events: auto !important;
+        touch-action: pan-y !important;
+    }
+}
+
+[data-testid="stSlider"]
+[role="group"] > [data-rac][data-orientation="horizontal"] > [data-rac]:focus-within,
+[data-testid="stSlider"] [data-baseweb="slider"] [role="slider"]:focus-visible {
+    outline: 3px solid var(--prts-accent-info) !important;
+    outline-offset: 4px !important;
 }
 
 /* 上传器 - 本地数据导入 */
@@ -948,7 +1030,60 @@ footer {
 }
 
 .ak-fact-value.pass { color: var(--prts-accent-success); }
+.ak-fact-value.review { color: var(--prts-accent-warning); }
 .ak-fact-value.fail { color: var(--prts-accent-danger); }
+.ak-fact-value.pending { color: var(--prts-text-secondary); }
+
+.ak-fact-hint {
+    margin-top: 4px;
+    color: var(--prts-text-secondary);
+    font-family: var(--prts-font-hud);
+    font-size: 0.62rem;
+    line-height: 1.35;
+    letter-spacing: 0.06em;
+    overflow-wrap: anywhere;
+}
+
+.ak-fact-alerts {
+    display: grid;
+    gap: 8px;
+    margin: 10px 0 12px;
+}
+
+.ak-fact-alert {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: start;
+    gap: 8px;
+    padding: 9px 11px;
+    background: rgba(8, 9, 11, 0.8);
+    border-left: 3px solid var(--prts-line-strong);
+    color: var(--prts-text-secondary);
+    font-family: var(--prts-font-hud);
+    font-size: 0.65rem;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+}
+
+.ak-fact-alert.review {
+    border-left-color: var(--prts-accent-warning);
+    background: rgba(255, 197, 61, 0.07);
+}
+
+.ak-fact-alert.fail {
+    border-left-color: var(--prts-accent-danger);
+    background: rgba(229, 57, 53, 0.08);
+}
+
+.ak-fact-alert-tag {
+    color: var(--prts-text-primary);
+    font-weight: 700;
+    letter-spacing: 0.1em;
+}
+
+.ak-fact-alert-code {
+    color: var(--prts-text-secondary);
+}
 
 /* ============================================================
    23. 脉冲动画 - 状态指示 (新增)
@@ -1610,6 +1745,27 @@ footer {
         gap: 7px;
     }
 
+    .ak-fact-check {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 8px;
+    }
+
+    .ak-fact-check-cell {
+        min-width: 0;
+        padding: 9px 10px;
+    }
+
+    .ak-fact-value {
+        font-size: 0.8rem;
+        overflow-wrap: anywhere;
+    }
+
+    .ak-fact-alert {
+        grid-template-columns: 1fr;
+        gap: 4px;
+        padding: 9px 10px;
+    }
+
     .ak-compare-bar {
         grid-template-columns: 1fr;
         align-items: start;
@@ -1864,6 +2020,16 @@ def score_compare(scores: dict):
     for platform, data in scores.items():
         if str(platform).lower() == "metacritic":
             continue
+        if not score_payload_is_usable(platform, data):
+            unavailable = "版本未绑定，暂不采用" if str(platform).casefold() == "discogs" else "评分无效，暂不采用"
+            html += '''
+            <div class="ak-compare-bar">
+                <div class="ak-compare-label">{label}</div>
+                <div class="ak-compare-track"></div>
+                <div class="ak-compare-value">{unavailable}</div>
+            </div>
+            '''.format(label=escape(str(platform).upper()), unavailable=escape(unavailable))
+            continue
         score = data.get("score", 0)
         max_score = data.get("max", 5.0 if platform.lower() in {"rym", "discogs"} else 10.0)
         percentage = score_percentage(score, max_score)
@@ -1934,8 +2100,26 @@ def podcast_highlight_card(title: str, content: str, tags: List[str] = None):
     ''', unsafe_allow_html=True)
 
 
-def score_display_platform(platform: str, score: float, max_score: float = 10, count: int = 0):
+def score_display_platform(
+    platform: str,
+    score: float,
+    max_score: float = 10,
+    count: int = 0,
+    payload: Optional[dict] = None,
+):
     """单平台评分展示"""
+    score_payload = dict(payload or {})
+    score_payload.setdefault("score", score)
+    score_payload.setdefault("max", max_score)
+    score_payload.setdefault("count", count)
+    if not score_payload_is_usable(platform, score_payload):
+        unavailable = "版本未绑定，暂不采用" if platform.casefold() == "discogs" else "评分无效，暂不采用"
+        st.markdown(
+            '<div style="margin:8px 0;color:var(--prts-accent-warning);font-size:0.78rem;">'
+            f'{escape(platform.upper())} · {escape(unavailable)}</div>',
+            unsafe_allow_html=True,
+        )
+        return
     percentage = score_percentage(score, max_score)
 
     platform_names = {
@@ -1947,7 +2131,7 @@ def score_display_platform(platform: str, score: float, max_score: float = 10, c
     display_name = platform_names.get(platform.lower(), platform.upper())
     ratio_text = platform_score_text(
         platform,
-        {"score": score, "max": max_score, "count": count},
+        score_payload,
         include_count=False,
     ).split("：", 1)[-1]
 
@@ -2141,6 +2325,7 @@ def scrape_summary_panel(summary: dict, errors: Optional[List[str]] = None):
         ("TREND", f"{summary.get('avg_trend_score', 0)}", "info"),
         ("MATCH", f"{summary.get('avg_relevance_score', 0)}", "good"),
         ("CONF", f"{summary.get('avg_score_confidence', 0)}", "warn"),
+        ("TIME", f"{summary.get('elapsed_seconds', 0)}s", "info"),
     ]
 
     parts = ['<div class="ak-scrape-summary">']
@@ -2175,6 +2360,22 @@ def scrape_summary_panel(summary: dict, errors: Optional[List[str]] = None):
             f'<div class="ak-terminal-line">TREND LEADER::{escape(str(summary.get("top_trend_album")))}</div>'
             '</div>'
         )
+
+    if summary.get("query_raw"):
+        parts.append('<div class="ak-terminal-console">')
+        parts.append(
+            f'<div class="ak-terminal-line">QUERY::{escape(str(summary.get("query_raw")))}'
+            f' → {escape(str(summary.get("query_normalized")))}</div>'
+        )
+        for source in summary.get("source_diagnostics", []) or []:
+            recovery = "RECOVERY" if source.get("recovery_used") else "PRIMARY"
+            parts.append(
+                f'<div class="ak-terminal-line">{escape(str(source.get("source", "unknown")).upper())}'
+                f'::{recovery} / {escape(str(source.get("elapsed_seconds", 0)))}s / '
+                f'{escape(str(source.get("primary_candidate_count", 0)))}+'
+                f'{escape(str(source.get("recovery_candidate_count", 0)))} candidates</div>'
+            )
+        parts.append('</div>')
 
     if errors:
         parts.append('<div class="ak-terminal-console">')
@@ -2244,27 +2445,128 @@ def quality_vector_panel(summary: dict):
 def fact_check_panel(report: dict):
     """生成稿自检摘要。"""
     report = report or {}
-    status = report.get("status", "pending")
-    status_class = "pass" if status == "pass" else "fail"
+    quality = report.get("quality", {}) or {}
+    if not isinstance(quality, dict):
+        quality = {}
+
+    def report_value(key: str, default=None):
+        value = report.get(key)
+        return value if value is not None else quality.get(key, default)
+
+    def number(value, default=None):
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            return default
+
+    def items(value):
+        if value in (None, ""):
+            return []
+        if isinstance(value, (list, tuple, set)):
+            return [str(item) for item in value if str(item).strip()]
+        return [str(value)]
+
+    status = str(report.get("status", "pending") or "pending").casefold()
+    status_class = status if status in {"pass", "review", "fail"} else "pending"
+
+    quality_score = number(report_value("quality_score"))
+    quality_status = str(quality.get("status", "") or "").casefold()
+    if quality_status in {"pass", "fail"}:
+        quality_class = quality_status
+    elif quality_score is None:
+        quality_class = "pending"
+    else:
+        quality_class = "pass" if quality_score >= 80 else "review" if quality_score >= 60 else "fail"
+
+    duplicate_count = report_value("duplicate_count")
+    if duplicate_count is None:
+        duplicate_count = len(items(quality.get("duplicate_sentences"))) + len(
+            items(quality.get("near_duplicate_pairs"))
+        )
+    duplicate_number = int(number(duplicate_count, 0) or 0)
+
+    similarity = number(report_value("max_section_similarity"))
+    p95 = number(report_value("sentence_length_p95"))
+    placeholder_count = int(number(report.get("placeholder_count"), 0) or 0)
+
     cells = [
-        ("STATUS", status.upper()),
-        ("PLACEHOLDERS", report.get("placeholder_count", 0)),
-        ("SOURCE BOUND", "YES" if report.get("source_bound") else "NO"),
-        ("CHARS", report.get("character_count", 0)),
+        ("STATUS", status.upper(), status_class, "结果状态"),
+        (
+            "QUALITY",
+            "—" if quality_score is None else f"{quality_score:.0f}",
+            quality_class,
+            "综合质量 / 100",
+        ),
+        ("DUP", duplicate_number, "pass" if duplicate_number == 0 else "fail", "重复与近重复"),
+        (
+            "SIM",
+            "—" if similarity is None else f"{similarity * 100:.0f}%",
+            "pending" if similarity is None else "pass" if similarity <= 0.55 else "fail",
+            "板块最高相似度",
+        ),
+        (
+            "P95",
+            "—" if p95 is None else f"{p95:.0f}字",
+            "pending" if p95 is None else "pass" if p95 <= 70 else "fail",
+            "句长 95 分位",
+        ),
+        (
+            "PLACEHOLDERS",
+            placeholder_count,
+            "pass" if placeholder_count == 0 else "fail",
+            "占位符命中",
+        ),
+        (
+            "SOURCE BOUND",
+            "YES" if report.get("source_bound") else "NO",
+            "pass" if report.get("source_bound") else "fail",
+            "来源约束",
+        ),
+        ("CHARS", report.get("character_count", 0), "", "稿件字符"),
     ]
     parts = ['<div class="ak-fact-check">']
-    for label, value in cells:
-        value_class = status_class if label == "STATUS" else ""
+    for label, value, value_class, hint in cells:
         parts.append(
             '<div class="ak-fact-check-cell">'
             f'<div class="ak-fact-label">{escape(str(label))}</div>'
             f'<div class="ak-fact-value {value_class}">{escape(str(value))}</div>'
+            f'<div class="ak-fact-hint">{escape(str(hint))}</div>'
             '</div>'
         )
     parts.append('</div>')
 
-    blocked = report.get("blocked_fragments", []) or []
-    missing = report.get("missing_required", []) or []
+    warning_labels = {
+        "rym_rating_unavailable": "RYM 评分当前不可用",
+        "charts_unverified": "榜单成绩尚未核验",
+        "track_analysis_evidence_missing": "曲目分析证据不足",
+        "analysis_evidence_missing": "缺少可支撑分析的背景、乐评或逐曲证据",
+        "source_evidence_missing": "稿件尚未绑定可核验来源",
+    }
+    review_warnings = items(report.get("review_warnings"))
+    banned_hits = items(report_value("banned_pattern_hits", []))
+    if review_warnings or banned_hits:
+        parts.append('<div class="ak-fact-alerts">')
+        for warning in review_warnings:
+            warning_text = warning_labels.get(warning, "需要人工复核")
+            parts.append(
+                '<div class="ak-fact-alert review">'
+                '<span class="ak-fact-alert-tag">REVIEW</span>'
+                f'<span>{escape(warning_text)} '
+                f'<span class="ak-fact-alert-code">[{escape(warning)}]</span></span>'
+                '</div>'
+            )
+        for hit in banned_hits:
+            parts.append(
+                '<div class="ak-fact-alert fail">'
+                '<span class="ak-fact-alert-tag">AI PATTERN</span>'
+                f'<span>检测到需改写的 AI 句式 '
+                f'<span class="ak-fact-alert-code">[{escape(hit)}]</span></span>'
+                '</div>'
+            )
+        parts.append('</div>')
+
+    blocked = items(report.get("blocked_fragments"))
+    missing = items(report.get("missing_required"))
     if blocked or missing:
         parts.append('<div class="ak-terminal-console">')
         if blocked:

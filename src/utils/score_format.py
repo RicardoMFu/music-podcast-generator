@@ -1,7 +1,10 @@
 """Score formatting helpers shared by UI and script generation."""
 from __future__ import annotations
 
+import re
+import math
 from typing import Any, Mapping
+from urllib.parse import urlparse
 
 
 PLATFORM_NAMES = {
@@ -11,6 +14,50 @@ PLATFORM_NAMES = {
     "rym": "RYM",
     "allmusic": "AllMusic",
 }
+
+
+def discogs_score_is_release_bound(payload: Mapping[str, Any]) -> bool:
+    """Return whether a Discogs score names one verifiable release version."""
+    if str(payload.get("scope") or "").casefold() != "release":
+        return False
+    release_id = str(payload.get("release_id") or "").strip()
+    source_url = str(payload.get("source_url") or "").strip()
+    parsed = urlparse(source_url)
+    hostname = (parsed.hostname or "").casefold()
+    if (
+        not release_id
+        or parsed.scheme not in {"http", "https"}
+        or not (hostname == "discogs.com" or hostname.endswith(".discogs.com"))
+    ):
+        return False
+    match = re.search(r"/(?:release|releases)/(\d+)(?:[-/]|$)", parsed.path, flags=re.I)
+    return bool(match and match.group(1) == release_id)
+
+
+def score_payload_is_usable(platform: str, payload: Mapping[str, Any]) -> bool:
+    """Gate every score consumer through the same provenance rule."""
+    platform_key = str(platform or "").casefold()
+    if platform_key == "metacritic" or not isinstance(payload, Mapping):
+        return False
+    score_raw = payload.get("score")
+    max_raw = payload.get(
+        "max",
+        100 if platform_key == "aoty" else 5.0 if platform_key in {"rym", "discogs"} else 10.0,
+    )
+    if isinstance(score_raw, bool) or isinstance(max_raw, bool):
+        return False
+    try:
+        score = float(score_raw)
+        max_score = float(max_raw)
+    except (TypeError, ValueError):
+        return False
+    if not math.isfinite(score) or not math.isfinite(max_score):
+        return False
+    if score <= 0 or max_score <= 0 or score > max_score:
+        return False
+    if platform_key == "discogs":
+        return discogs_score_is_release_bound(payload)
+    return True
 
 
 def _to_float(value: Any, default: float = 0.0) -> float:
@@ -64,6 +111,13 @@ def score_count_suffix(platform: str, payload: Mapping[str, Any]) -> str:
 def platform_score_text(platform: str, payload: Mapping[str, Any], *, include_count: bool = True) -> str:
     name = PLATFORM_NAMES.get((platform or "").lower(), str(platform).upper())
     platform_key = (platform or "").lower()
+    if platform_key == "discogs" and not discogs_score_is_release_bound(payload):
+        return "Discogs：版本未绑定，暂不采用"
+    if not score_payload_is_usable(platform, payload):
+        return f"{name}：评分无效，暂不采用"
+    if platform_key == "discogs":
+        release_id = payload.get("release_id")
+        name = f"Discogs（发行版本 #{release_id}）"
     if platform_key == "aoty":
         main_kind = str(payload.get("kind") or ("User Score" if payload.get("is_user_score") else "Critic Score"))
         count = payload.get("count", 0)
