@@ -79,9 +79,20 @@ const draftStatus = get("draft-status");
 
 const albumStates = new Map(albums.map((album) => [
   album.id,
-  { chosen: new Set([0]), draft: "" },
+  { chosen: new Set([0]), draft: "", generatedFrom: null },
 ]));
 let selectedAlbum = albums[0];
+
+function evidenceKey(state) {
+  return [...state.chosen].sort((left, right) => left - right).join(",");
+}
+
+function showDraftStatus(message) {
+  const state = albumStates.get(selectedAlbum.id);
+  const stale = Boolean(state.draft.trim()) && state.generatedFrom !== null
+    && state.generatedFrom !== evidenceKey(state);
+  draftStatus.textContent = stale ? `线索已更新，稿件尚未重新生成。${message}` : message;
+}
 
 function updateDraftActions() {
   const hasDraft = Boolean(draft.value.trim());
@@ -110,7 +121,7 @@ function selectAlbum(album) {
   get("album-summary").textContent = album.summary;
   get("draft-album").textContent = `《${album.title}》`;
   draft.value = state.draft;
-  draftStatus.textContent = state.draft ? "已恢复这张唱片的草稿。" : "草稿在本页暂存。";
+  showDraftStatus(state.draft.trim() ? "已恢复这张唱片的草稿。" : "草稿在本页暂存。");
 
   const evidenceCards = album.evidence.map((entry, index) => {
     const card = get("evidence-template").content.firstElementChild.cloneNode(true);
@@ -125,9 +136,7 @@ function selectAlbum(album) {
         state.chosen.delete(index);
       }
       updateEvidenceActions(state);
-      if (state.draft.trim()) {
-        draftStatus.textContent = "线索已更新，稿件尚未重新生成。";
-      }
+      showDraftStatus("草稿在本页暂存。");
     });
     return card;
   });
@@ -158,6 +167,7 @@ function createDraft() {
     album.ending,
   ].join("\n\n");
   state.draft = draft.value;
+  state.generatedFrom = evidenceKey(state);
   updateDraftActions();
   draftStatus.textContent = `已用 ${paragraphs.length} 条线索生成初稿，可以继续编辑。`;
   draft.focus();
@@ -176,7 +186,7 @@ function downloadDraft() {
   link.click();
   link.remove();
   window.setTimeout(() => URL.revokeObjectURL(url), 5000);
-  draftStatus.textContent = "已导出口播稿。";
+  showDraftStatus("已导出口播稿。");
 }
 
 for (const album of albums) {
@@ -194,13 +204,12 @@ generate.addEventListener("click", createDraft);
 download.addEventListener("click", downloadDraft);
 draft.addEventListener("input", () => {
   const state = albumStates.get(selectedAlbum.id);
-  const previouslyHadDraft = Boolean(state.draft.trim());
   state.draft = draft.value;
-  updateDraftActions();
-  const status = draft.value.trim() ? "已暂存本页修改。" : "草稿在本页暂存。";
-  if (previouslyHadDraft !== Boolean(draft.value.trim()) || draftStatus.textContent !== status) {
-    draftStatus.textContent = status;
+  if (!state.draft.trim()) {
+    state.generatedFrom = null;
   }
+  updateDraftActions();
+  showDraftStatus(state.draft.trim() ? "已暂存本页修改。" : "草稿在本页暂存。");
 });
 
 selectAlbum(selectedAlbum);
