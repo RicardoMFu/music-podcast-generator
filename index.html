@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="试听桌是音乐播客工作台的公开体验，用虚构唱片练习从听感线索构思、编辑口播。">
+  <meta name="color-scheme" content="dark">
+  <title>试听桌 · 音乐播客</title>
+  <link rel="stylesheet" href="./style.css">
+  <script src="./app.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">跳到工作台</a>
+  <header class="header">
+    <div class="shell header-inner">
+      <a class="brand" href="#main"><span class="brand-disc" aria-hidden="true"></span>音乐播客</a>
+      <nav aria-label="工作台导航">
+        <a href="#collection">选专辑</a>
+        <a href="#dossier">看线索</a>
+        <a href="#draft-zone">写口播</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="shell" id="main" tabindex="-1">
+    <div class="intro">
+      <div>
+        <p class="eyebrow">公开体验</p>
+        <h1>试听桌</h1>
+        <p class="intro-copy">挑一张唱片，从几个听得见的细节写成一期播客。</p>
+        <p class="demo-note">唱片、艺人和听感均为虚构示例。草稿由浏览器按所选线索生成。</p>
+      </div>
+      <div class="cover-stack" aria-hidden="true">
+        <div class="cover-sleeve sleeve-back"></div>
+        <div class="cover-sleeve sleeve-front"><span class="big-disc"></span></div>
+      </div>
+    </div>
+
+    <noscript><p class="notice">请启用 JavaScript，以选择唱片、生成草稿和导出。</p></noscript>
+
+    <div class="desk">
+      <div class="collection" id="collection">
+        <div class="section-head">
+          <h2>选一张唱片</h2>
+          <span class="collection-count" id="collection-count"></span>
+        </div>
+        <div class="album-list" id="album-list" role="group" aria-label="示例专辑"></div>
+      </div>
+
+      <section class="paper dossier" id="dossier" aria-labelledby="album-title">
+        <p class="paper-label">唱片档案</p>
+        <h2 id="album-title"></h2>
+        <p id="album-info" class="album-info"></p>
+        <p id="album-summary"></p>
+
+        <details>
+          <summary>查看资料状态</summary>
+          <dl class="source-list">
+            <div><dt>专辑资料</dt><dd>虚构示例</dd></div>
+            <div><dt>听感笔记</dt><dd>演示预设</dd></div>
+            <div><dt>平台评分、媒体评价</dt><dd>未采集</dd></div>
+          </dl>
+        </details>
+
+        <fieldset id="evidence-group">
+          <legend>挑选口播线索</legend>
+          <div id="evidence-list" class="evidence-list"></div>
+        </fieldset>
+        <div class="actions">
+          <button id="generate" class="primary" type="button">生成口播初稿</button>
+          <span id="evidence-count" class="fine-print" aria-live="polite"></span>
+        </div>
+        <p class="fine-print" id="generate-warning" hidden>再次生成会替换这张唱片的当前稿件。</p>
+      </section>
+
+      <section class="paper editor" id="draft-zone" aria-labelledby="draft-title">
+        <div class="section-head">
+          <h2 id="draft-title">口播稿</h2>
+          <span class="fine-print" id="draft-album"></span>
+        </div>
+        <label for="draft">编辑口播正文</label>
+        <textarea id="draft" placeholder="先从唱片档案选几条线索，再生成初稿。也可以直接写下你的想法。"></textarea>
+        <div class="actions">
+          <button id="download" class="primary" type="button" disabled>下载 Markdown</button>
+          <span class="fine-print" id="draft-status" role="status">草稿在本页暂存。</span>
+        </div>
+      </section>
+    </div>
+
+    <footer class="footer">
+      <a href="https://github.com/RicardoMFu/music-podcast-generator">项目源码 ↗</a>
+    </footer>
+  </main>
+
+  <template id="album-template">
+    <button class="album-card" type="button" aria-pressed="false">
+      <span class="record-icon" aria-hidden="true"></span>
+      <span class="card-copy">
+        <span class="card-title"></span>
+        <span class="card-subtitle"></span>
+      </span>
+      <span class="selected-icon" aria-hidden="true">✓</span>
+    </button>
+  </template>
+
+  <template id="evidence-template">
+    <label class="evidence">
+      <input type="checkbox">
+      <span>
+        <strong class="line-title"></strong>
+        <span class="line-note"></span>
+      </span>
+    </label>
+  </template>
+</body>
+</html>
